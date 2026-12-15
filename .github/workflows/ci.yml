@@ -30,3 +30,26 @@ jobs:
           sudo apt-get install -y xvfb xdotool xterm
           npm install --no-save playwright
           xvfb-run -a -s "-screen 0 1280x800x24" npm run e2e
+
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: npm test
+      - name: End-to-end (real app, screen capture, mouse and keyboard)
+        run: |
+          npm install --no-save playwright
+          npm run e2e
+        env:
+          HOVER_E2E_SHOTS: e2e-shots
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: windows-e2e-screenshots
+          path: e2e-shots
+          if-no-files-found: ignore

@@ -4,7 +4,8 @@
 //
 //   Linux:  NODE_PATH=$(npm root -g) xvfb-run -a -s "-screen 0 1280x800x24" npm run e2e
 //
-// The input-control part needs xdotool and xterm and runs on Linux only.
+// The input-control part runs on Linux (needs xdotool and xterm) and on Windows.
+// On Windows: npm install --no-save playwright && npm run e2e
 import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import { createRequire } from 'node:module';
@@ -63,10 +64,35 @@ try {
   await page.locator('.msg.user .seen').waitFor();
   step('with Screen on, a real screenshot is captured and attached');
 
-  if (process.platform === 'linux') {
+  if (process.platform === 'linux' || process.platform === 'win32') {
+    // A plain window from another program, at a known place, that saves what is typed into it on Enter.
     const out = path.join(tmp, 'typed.txt');
-    const term = spawn('xterm', ['-geometry', '80x20+40+60', '-e', 'sh', '-c', `cat > ${out}`], { stdio: 'ignore' });
-    await new Promise((r) => setTimeout(r, 1500));
+    let term;
+    if (process.platform === 'linux') {
+      term = spawn('xterm', ['-geometry', '80x20+40+60', '-e', 'sh', '-c', `cat > ${out}`], { stdio: 'ignore' });
+      await new Promise((r) => setTimeout(r, 1500));
+    } else {
+      const script = path.join(tmp, 'target.ps1');
+      fs.writeFileSync(
+        script,
+        `param($out)
+Add-Type -AssemblyName System.Windows.Forms
+Add-Type -AssemblyName System.Drawing
+$f = New-Object System.Windows.Forms.Form
+$f.Text = 'target'; $f.StartPosition = 'Manual'; $f.TopMost = $true
+$f.Location = New-Object System.Drawing.Point(40, 60); $f.Size = New-Object System.Drawing.Size(600, 300)
+$t = New-Object System.Windows.Forms.TextBox
+$t.Multiline = $true; $t.Dock = 'Fill'
+$t.Add_KeyDown({ if ($_.KeyCode -eq 'Enter') { [IO.File]::WriteAllText($out, $t.Text); $f.Close() } })
+$f.Controls.Add($t)
+[IO.File]::WriteAllText("$out.ready", 'ready')
+[System.Windows.Forms.Application]::Run($f)
+`,
+      );
+      term = spawn('powershell.exe', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', script, out], { stdio: 'ignore' });
+      for (let i = 0; i < 100 && !fs.existsSync(`${out}.ready`); i++) await new Promise((r) => setTimeout(r, 200));
+      await new Promise((r) => setTimeout(r, 1500));
+    }
     try {
       await page.click('#toggle-act');
 
@@ -82,10 +108,10 @@ try {
       await send('type hello-hover at 200,150');
       await page.locator('.tool.pending').waitFor();
       await page.click('.approve .btn:has-text("Allow all in this chat")');
-      await lastAssistant().filter({ hasText: 'Typed it. Saw result screenshot: yes.' }).waitFor({ timeout: 20_000 });
+      await lastAssistant().filter({ hasText: 'Typed it. Saw result screenshot: yes.' }).waitFor({ timeout: 90_000 });
       await shot('3-acted');
-      await new Promise((r) => setTimeout(r, 300));
-      assert.equal(fs.readFileSync(out, 'utf8'), 'hello-hover\n');
+      for (let i = 0; i < 25 && !fs.existsSync(out); i++) await new Promise((r) => setTimeout(r, 200));
+      assert.equal(fs.readFileSync(out, 'utf8').trim(), 'hello-hover');
       step('approved actions really click, type and press keys in another app');
     } finally {
       term.kill();

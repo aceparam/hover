@@ -86,17 +86,20 @@ function macCommand(a: InputAction): Command {
 
 // ---------- Windows ----------
 
-const PS_PRELUDE = `Add-Type @"
+const PS_STRICT = "$ErrorActionPreference = 'Stop'\n";
+const PS_PRELUDE = `${PS_STRICT}Add-Type @"
 using System; using System.Runtime.InteropServices;
 public static class HoverInput {
   [DllImport("user32.dll")] public static extern bool SetProcessDPIAware();
+  [DllImport("user32.dll")] public static extern bool SetProcessDpiAwarenessContext(IntPtr value);
   [DllImport("user32.dll")] public static extern bool SetCursorPos(int x, int y);
   [DllImport("user32.dll")] public static extern void mouse_event(uint f, uint dx, uint dy, int data, UIntPtr extra);
   [DllImport("user32.dll")] public static extern void keybd_event(byte vk, byte scan, uint flags, UIntPtr extra);
   [DllImport("user32.dll")] public static extern short VkKeyScan(char ch);
 }
 "@
-[HoverInput]::SetProcessDPIAware() | Out-Null
+# Per-monitor DPI awareness, so coordinates are physical pixels on every display.
+try { if (-not [HoverInput]::SetProcessDpiAwarenessContext([IntPtr](-4))) { [HoverInput]::SetProcessDPIAware() | Out-Null } } catch { [HoverInput]::SetProcessDPIAware() | Out-Null }
 `;
 
 const WIN_VK: Record<string, number> = {
@@ -134,7 +137,7 @@ function winScript(a: InputAction): string {
       return `${PS_PRELUDE}[HoverInput]::SetCursorPos(${a.x},${a.y}) | Out-Null; Start-Sleep -Milliseconds 50\n[HoverInput]::mouse_event(${horizontal ? 0x1000 : 0x0800},0,0,${sign * 120 * a.amount},[UIntPtr]::Zero)\n`;
     }
     case 'type':
-      return `Add-Type -AssemblyName System.Windows.Forms\n[System.Windows.Forms.SendKeys]::SendWait(${psQuote(sendKeysEscape(a.text))})\n`;
+      return `${PS_STRICT}Add-Type -AssemblyName System.Windows.Forms\n[System.Windows.Forms.SendKeys]::SendWait(${psQuote(sendKeysEscape(a.text))})\n`;
     case 'keys': {
       const named = WIN_VK[a.combo.key];
       const vk = named !== undefined ? String(named) : `([HoverInput]::VkKeyScan([char]${a.combo.key.codePointAt(0)}) -band 0xFF)`;
@@ -144,7 +147,7 @@ function winScript(a: InputAction): string {
       return `${PS_PRELUDE}$vk = [byte]${vk}\n${[...downs, '[HoverInput]::keybd_event($vk,0,0,[UIntPtr]::Zero)', '[HoverInput]::keybd_event($vk,0,2,[UIntPtr]::Zero)', ...ups].join('\n')}\n`;
     }
     case 'openApp':
-      return `Start-Process -FilePath ${psQuote(a.name)}\n`;
+      return `${PS_STRICT}Start-Process -FilePath ${psQuote(a.name)}\n`;
   }
 }
 

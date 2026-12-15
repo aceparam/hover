@@ -338,7 +338,11 @@ if (!app.requestSingleInstanceLock()) {
     registerIpc();
     win = createWindow();
     createTray();
-    registerHotkey(store.getSettings().hotkey);
+    if (!registerHotkey(store.getSettings().hotkey)) {
+      // Another app owns the shortcut (common for Alt+Space on Windows): take the first free alternative.
+      const free = ['Control+Shift+Space', 'Alt+Shift+Space', 'Control+Alt+Space'].find(registerHotkey);
+      if (free) store.updateSettings({ hotkey: free });
+    }
     win.once('ready-to-show', showWindow);
   });
 
