@@ -37,6 +37,8 @@ export interface Settings {
   wakeWord: boolean;
   /** Language spoken, as a Whisper language code such as "en" or "hi". */
   voiceLanguage: string;
+  /** Read replies aloud with the system's built-in voice. */
+  speakReplies: boolean;
 }
 
 export const DEFAULT_SETTINGS: Settings = {
@@ -48,6 +50,7 @@ export const DEFAULT_SETTINGS: Settings = {
   listening: false,
   wakeWord: false,
   voiceLanguage: 'en',
+  speakReplies: true,
 };
 
 export type TranscriptItem =

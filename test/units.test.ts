@@ -220,3 +220,27 @@ describe('wake word', () => {
     expect(stripWakeWord('I was hovering over it')).toBeNull();
   });
 });
+
+// ---------- spoken replies ----------
+import { isEcho, speakable, takeSentences } from '../src/renderer/speech-text';
+
+describe('spoken replies', () => {
+  it('says the words, not the markdown', () => {
+    expect(speakable('## Done\n\n- **Opened** `notes.md` in [Notepad](https://x.y/z)\n- See https://example.com/a?b=1')).toBe('Done Opened notes.md in Notepad See a link');
+    expect(speakable('Run this:\n```js\nconsole.log(1)\n```\nThen restart.')).toBe('Run this: (code is shown on screen) Then restart.');
+  });
+
+  it('releases whole sentences as text streams in, and holds back unfinished code', () => {
+    expect(takeSentences('The file is saved. Now I will')).toEqual({ ready: 'The file is saved. ', rest: 'Now I will' });
+    expect(takeSentences('Version 2.5 is out')).toEqual({ ready: '', rest: 'Version 2.5 is out' });
+    expect(takeSentences('Here it is.\n```js\nlet a = 1.\nlet b')).toEqual({ ready: 'Here it is.\n', rest: '```js\nlet a = 1.\nlet b' });
+  });
+
+  it("tells Hover's own voice in the microphone from the user talking", () => {
+    const spoken = 'I opened Notepad and typed the note. Anything else?';
+    expect(isEcho('I opened notepad and typed the note', spoken)).toBe(true);
+    expect(isEcho('opened Notepad and type the note anything', spoken)).toBe(true);
+    expect(isEcho('No, close it and open the calculator instead', spoken)).toBe(false);
+    expect(isEcho('stop talking please', '')).toBe(false);
+  });
+});

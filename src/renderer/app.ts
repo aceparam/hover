@@ -1,6 +1,8 @@
 import DOMPurify from 'dompurify';
 import { marked } from 'marked';
 import { LiveAudio } from './live-audio';
+import { Speaker } from './speaker';
+import { isEcho } from './speech-text';
 import { stripWakeWord } from './speech-segmenter';
 import { Voice, type VoiceState } from './voice';
 import { PROVIDERS, type HoverApi, type AppState, type LiveEvent, type ChatEvent, type ConnectionStatus, type ModelInfo, type PermissionStatus, type ProviderId, type TranscriptItem } from '../shared/types';
@@ -227,7 +229,7 @@ function renderComposer(): HTMLElement {
     },
   });
   inputEl.value = draft;
-  const sendBtn = h('button', { class: `send${state.busy ? ' stop' : ''}`, id: 'send', title: state.busy ? 'Stop' : 'Send', 'aria-label': state.busy ? 'Stop' : 'Send', onClick: () => (state.busy ? api.stop() : submit()) }, icon(state.busy ? 'stop' : 'send'));
+  const sendBtn = h('button', { class: `send${state.busy ? ' stop' : ''}`, id: 'send', title: state.busy ? 'Stop' : 'Send', 'aria-label': state.busy ? 'Stop' : 'Send', onClick: () => (speaker.stop(), state.busy ? api.stop() : submit()) }, icon(state.busy ? 'stop' : 'send'));
   sendBtn.disabled = !state.busy && !draft.trim();
   const toggle = (id: string, label: string, title: string, on: boolean, ic: keyof typeof ICONS, onClick: () => void) =>
     h('button', { class: 'toggle', id, title, 'aria-pressed': String(on), onClick }, icon(ic), label);
@@ -282,6 +284,7 @@ function submit(): void {
   draft = '';
   if (inputEl) inputEl.value = '';
   autosize();
+  speaker.stop();
   void api.send(text);
 }
 
@@ -293,6 +296,7 @@ const LANGUAGES: [string, string][] = [
   ['ta', 'Tamil'], ['te', 'Telugu'], ['mr', 'Marathi'], ['gu', 'Gujarati'], ['pa', 'Punjabi'], ['ur', 'Urdu'],
 ];
 
+const speaker = new Speaker();
 let voiceState: VoiceState = 'off';
 let voiceError = '';
 /** What was said to interrupt Hover, sent as soon as it has stopped. */
@@ -314,11 +318,19 @@ const voice = new Voice({
     let request: string | null = text;
     if (state.settings.wakeWord) request = stripWakeWord(text);
     if (!request) return;
+    // Hover's own voice coming back through the speakers is not a request.
+    const stopWord = /^(stop|cancel|wait|quiet|never ?mind)[.!]?$/i.test(request);
+    if (speaker.speaking && !stopWord && isEcho(request, speaker.recent())) return;
+    const wasTalking = speaker.speaking;
+    // The user is talking: stop talking over them.
+    speaker.stop();
+    // "Stop" said over a finished reply only silences it.
+    if (stopWord && !state.busy && wasTalking) return;
     if (state.busy) {
       // Speaking while Hover is working interrupts it: the work in progress is dropped
       // and what was just said is handled instead, as soon as the stop has taken effect.
       spoken.length = 0;
-      if (!/^(stop|cancel|wait|never ?mind)[.!]?$/i.test(request)) spoken.push(request);
+      if (!stopWord) spoken.push(request);
       void api.stop();
       return;
     }
@@ -697,11 +709,21 @@ function renderSettings(): HTMLElement {
         h('span', {}, h('strong', {}, 'Only when I say “Hover” first'), h('small', {}, 'Ignores everything else it hears. Useful when other people are talking nearby.')),
       ),
       h(
+        'label',
+        { class: 'check' },
+        (() => {
+          const box = h('input', { type: 'checkbox', id: 'speak-replies', onChange: () => (box.checked || speaker.stop(), void setSetting({ speakReplies: box.checked })) });
+          box.checked = s.speakReplies;
+          return box;
+        })(),
+        h('span', {}, h('strong', {}, 'Speak replies aloud'), h('small', {}, 'Uses the voice built into your computer; nothing is sent anywhere. Esc, Stop, typing or speaking makes it stop talking.')),
+      ),
+      h(
         'div',
         { class: 'row' },
         h('span', {}, 'I speak'),
         (() => {
-          const select = h('select', { id: 'voice-language', onChange: () => (voice.setLanguage(select.value), void setSetting({ voiceLanguage: select.value })) });
+          const select = h('select', { id: 'voice-language', onChange: () => (voice.setLanguage(select.value), (speaker.language = select.value), void setSetting({ voiceLanguage: select.value })) });
           for (const [code, name] of LANGUAGES) select.append(h('option', { value: code }, name));
           select.value = s.voiceLanguage;
           return select;
@@ -776,6 +798,7 @@ function scheduleAssistantRender(id: string): void {
 function onChatEvent(e: ChatEvent): void {
   switch (e.type) {
     case 'reset':
+      speaker.stop();
       state.transcript = [];
       state.busy = false;
       render();
@@ -784,7 +807,10 @@ function onChatEvent(e: ChatEvent): void {
     case 'busy':
       state.busy = e.busy;
       if (view === 'chat') render();
-      if (!e.busy) flushSpoken();
+      if (!e.busy) {
+        speaker.flush();
+        flushSpoken();
+      }
       return;
     case 'item': {
       const wasEmpty = state.transcript.length === 0;
@@ -801,6 +827,8 @@ function onChatEvent(e: ChatEvent): void {
       const item = state.transcript.find((i) => i.id === e.id);
       if (item?.kind === 'assistant') {
         item.text += e.delta;
+        // Live mode has its own voice.
+        if (state.settings.speakReplies && state.live !== 'on') speaker.feed(e.id, e.delta);
         if (view === 'chat') scheduleAssistantRender(e.id);
       }
       return;
@@ -826,6 +854,7 @@ function onChatEvent(e: ChatEvent): void {
 
 document.addEventListener('keydown', (e) => {
   if (e.key !== 'Escape') return;
+  speaker.stop();
   if (menuOpen) {
     menuOpen = false;
     render();
@@ -861,6 +890,7 @@ async function init(): Promise<void> {
   api.onShown(() => {
     if (view === 'chat') inputEl?.focus();
   });
+  speaker.language = state.settings.voiceLanguage;
   api.onLive((e) => void onLiveEvent(e));
   api.onSettings((settings) => {
     state.settings = settings;
