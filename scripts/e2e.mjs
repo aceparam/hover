@@ -148,6 +148,8 @@ $f.Controls.Add($t)
       await shot('3-acted');
       for (let i = 0; i < 25 && !fs.existsSync(out); i++) await new Promise((r) => setTimeout(r, 200));
       assert.equal(fs.readFileSync(out, 'utf8').trim(), 'hello-hover');
+      // On Windows Hover reports which window received the keystrokes.
+      if (process.platform === 'win32') await page.locator('.tool .detail', { hasText: 'Sent to: target' }).first().waitFor();
       step('approved actions really click, type and press keys in another app');
     } finally {
       term.kill();

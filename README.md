@@ -128,6 +128,7 @@ Acting uses one provider-neutral set of tools (`click`, `type_text`, `press_keys
 - Installers are unsigned. macOS and Windows will warn on first launch, and on macOS the screen and accessibility permissions have to be granted again after each new build, because the system ties them to the app's signature.
 - Voice: Hover does not speak its replies. Anything it hears is sent unless the "Hover" wake word is on, so a conversation in the room or a video playing aloud becomes messages. Speech recognition uses the small Whisper "base" model, which is fast on a laptop CPU but less accurate than cloud dictation, especially outside English. The models add about 110 MB to the app.
 - Live mode sends at most one screen frame per second (the Live API's limit), so it sees changes with up to a second's delay; it is not true video. Hover picks the newest live model your key lists. Each frame and second of audio counts against your Gemini quota, so the free tier can run out during long sessions.
+- Hover cannot type into or click in apps that run as administrator on Windows (Windows blocks it); it now reports this instead of saying "done". A model can still claim something worked when it did not: the action cards in the chat ("Type … Done · Sent to: Notepad") are the record of what really ran.
 - No auto-update.
 
 ## Decisions left to the owner

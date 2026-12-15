@@ -181,7 +181,7 @@ function toDevice(action: InputAction): InputAction {
   return action;
 }
 
-async function performAction(action: InputAction): Promise<void> {
+async function performAction(action: InputAction): Promise<string | void> {
   if (process.platform === 'darwin' && action.type !== 'openApp' && !systemPreferences.isTrustedAccessibilityClient(false)) {
     throw new Error('Hover is not allowed to control this Mac yet. The user needs to enable it in System Settings → Privacy & Security → Accessibility.');
   }
@@ -189,7 +189,7 @@ async function performAction(action: InputAction): Promise<void> {
   const passthrough = (action.type === 'click' || action.type === 'scroll') && win !== null && !win.isDestroyed();
   if (passthrough) win!.setIgnoreMouseEvents(true);
   try {
-    await perform(toDevice(action));
+    return await perform(toDevice(action));
   } finally {
     if (passthrough && !win!.isDestroyed()) win!.setIgnoreMouseEvents(false);
   }

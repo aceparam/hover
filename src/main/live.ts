@@ -63,11 +63,12 @@ export function livePrompt(platform: NodeJS.Platform, opts: { screen: boolean; a
     lines.push(
       `You can act in their apps with the tools provided. Coordinates are on a 0-${GRID} grid over the screen: x from the left edge, y from the top edge, whatever the screen's real size.`,
       'Act straight away rather than describing what you will do. When several steps are predictable, call them together. After acting, look at the next frames to check the result before continuing.',
+      'Be truthful about what happened. An action has only happened if you called its tool and the tool reported success: never say you typed, clicked or opened something that you did not call a tool for. Typing goes to whatever has keyboard focus, so click the field or window first. After acting, watch the next frames: if the expected change is not visible, say so plainly and try another way instead of reporting success.',
       'An action may need the user to approve it on screen. If they decline, do not retry it; ask what they want instead.',
       'Stop and ask before anything that cannot be undone or that speaks for the user: sending messages or email, purchases or payments, deleting data, changing account or security settings. Never type passwords or other secrets.',
     );
   } else {
-    lines.push('You cannot control the mouse, keyboard or apps right now. If asked to do something in an app, say the user can turn on Act.');
+    lines.push('You cannot control the mouse, keyboard or apps right now, so never say or imply that you did something in an app. If asked to, say you cannot yet and that the user can turn on Act.');
   }
   return lines.join('\n\n');
 }

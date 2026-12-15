@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { describe, expect, it } from 'vitest';
-import { buildCommand, inputControlStatus, sendKeysEscape } from '../src/main/actions/drivers';
+import { buildCommand, inputControlStatus } from '../src/main/actions/drivers';
 import { fitSize, toDesktopPoint } from '../src/main/actions/geometry';
 import { parseCombo } from '../src/main/actions/keys';
 import { availableTools, summarize, TOOLS, validateInput } from '../src/main/actions/tools';
@@ -80,11 +80,12 @@ describe('input drivers', () => {
     const linux = buildCommand('linux', { type: 'type', text: '--version; reboot' });
     expect(linux.args.slice(-2)).toEqual(['--', '--version; reboot']);
   });
-  it('quotes text for PowerShell and SendKeys', () => {
-    expect(sendKeysEscape('a+b (c) {d}\n')).toBe('a{+}b {(}c{)} {{}d{}}{ENTER}');
-    const win = buildCommand('win32', { type: 'type', text: "it's" });
+  it('passes typed text to Windows as quoted data, after making sure another app has the keyboard', () => {
+    const win = buildCommand('win32', { type: 'type', text: "it's $(calc)" });
     const script = Buffer.from(win.args.at(-1)!, 'base64').toString('utf16le');
-    expect(script).toContain("SendWait('it''s')");
+    expect(script).toContain("[HoverInput]::TypeText('it''s $(calc)')");
+    expect(script.lastIndexOf('[HoverInput]::Target(')).toBeGreaterThan(0);
+    expect(script.lastIndexOf('[HoverInput]::Target(')).toBeLessThan(script.lastIndexOf('TypeText('));
   });
   it('builds clicks, scrolls and key presses per platform', () => {
     expect(buildCommand('linux', { type: 'click', x: 5, y: 6, button: 'right', count: 2 }).args).toEqual(['mousemove', '5', '6', 'click', '--repeat', '2', '--delay', '80', '3']);

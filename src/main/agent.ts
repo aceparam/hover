@@ -14,7 +14,8 @@ export interface AgentDeps {
   emit(event: ChatEvent): void;
   capture(): Promise<{ image: ImageData; frame: ScreenFrame }>;
   /** Performs a mouse/keyboard action. Coordinates are desktop points. */
-  perform(action: InputAction): Promise<void>;
+  /** May resolve with the title of the window that received keystrokes. */
+  perform(action: InputAction): Promise<string | void>;
   openUrl(url: string): Promise<void>;
   /** Called before the first action of a batch so keyboard focus returns to the user's app. */
   releaseFocus(): Promise<void>;
@@ -40,11 +41,12 @@ export function systemPrompt(platform: NodeJS.Platform, opts: { screen: boolean;
     lines.push(
       "You can act in the user's apps with the tools provided. Coordinates are pixels on the most recent screenshot, measured from its top-left corner.",
       'Be quick. When the next few steps are predictable, call several tools in one turn (for example click a field, type the text, press enter): they run in order and you get one screenshot of the result afterwards. Only go one step at a time when you need to see the result before deciding the next step. Prefer keyboard shortcuts and open_url/open_app over long click sequences, and do not narrate what you are about to do: act, then report briefly.',
+      'Be truthful about what happened. An action has only happened if you called its tool and the tool reported success: never say you typed, clicked or opened something that you did not call a tool for. Typing goes to whatever has keyboard focus, so click the field or window first. After acting, check the screen: if the expected change is not visible, say so plainly and try another way instead of reporting success.',
       'Each action may need the user to approve it. If they decline, do not retry the same action; ask what they would like instead.',
       'Stop and ask before anything that cannot be undone or that speaks for the user: sending messages or email, purchases or payments, deleting data, changing account or security settings. Never type passwords or other secrets.',
     );
   } else {
-    lines.push('You cannot control the mouse, keyboard or apps in this conversation. If asked to do something in an app, explain the steps, and mention that the user can turn on actions with the pointer button.');
+    lines.push('You cannot control the mouse, keyboard or apps in this conversation, so never say or imply that you did something in an app. If asked to, say you cannot yet and that the user can turn on Act (the pointer button) to let you; then explain the steps if useful.');
   }
   return lines.join('\n\n');
 }
@@ -270,10 +272,15 @@ export class Agent {
             await this.deps.releaseFocus();
             focusReleased = true;
           }
-          await this.runAction(tool.name, input);
+          // Where keystrokes went, when the system can tell us. A window title is outside text: kept short and labelled.
+          const target = ((await this.runAction(tool.name, input)) || '').replace(/\s+/g, ' ').trim().slice(0, 80);
           acted = acted || tool.name !== 'wait';
           screenshotInBatch = false;
-          results.push({ id: call.id, name: call.name, text: 'Done.' });
+          results.push({ id: call.id, name: call.name, text: target ? `Keystrokes were sent to the window titled "${target}". If that is not the intended window, click the right place and repeat.` : 'Done.' });
+          if (target) {
+            this.setTool(itemId, 'done', `Sent to: ${target}`);
+            continue;
+          }
         }
         this.setTool(itemId, 'done');
       } catch (err) {
@@ -306,7 +313,7 @@ export class Agent {
     return toDesktopPoint(this.lastFrame, input.x as number, input.y as number);
   }
 
-  private async runAction(name: string, input: ToolInput): Promise<void> {
+  private async runAction(name: string, input: ToolInput): Promise<string | void> {
     switch (name) {
       case 'click': {
         const p = this.point(input);
@@ -329,7 +336,7 @@ export class Agent {
           throw new Error('That is not a valid URL.');
         }
         if (url.protocol !== 'https:' && url.protocol !== 'http:') throw new Error('Only http and https links can be opened.');
-        return this.deps.openUrl(url.toString());
+        return void (await this.deps.openUrl(url.toString()));
       }
       case 'open_app': {
         const appName = (input.name as string).trim();
@@ -337,7 +344,7 @@ export class Agent {
         return this.deps.perform({ type: 'openApp', name: appName });
       }
       case 'wait':
-        return this.delay(Math.min(Math.max((input.seconds as number) * 1000, 200), 5000));
+        return void (await this.delay(Math.min(Math.max((input.seconds as number) * 1000, 200), 5000)));
       default:
         throw new Error(`Unknown tool ${name}`);
     }
