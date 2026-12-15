@@ -72,7 +72,7 @@ API keys are billed per use by the provider, separately from any chat subscripti
 
 ## Using it
 
-- **Talk instead of typing:** turn on **Listen** (the pill under the message box, or the tray menu). Hover then keeps listening, also after a restart and while hidden. Say what you want and pause; about a second of silence sends it. Say "stop" to cancel a reply in progress. In Settings → Voice you can choose your language (English by default) and require the word "Hover" first, which is worth turning on if other people talk nearby.
+- **Talk instead of typing:** turn on **Listen** (the pill under the message box, or the tray menu). Hover then keeps listening, also after a restart and while hidden. Say what you want and pause; about a second of silence sends it. Speaking while Hover is working interrupts it: it drops what it was doing and handles what you just said ("stop" alone just stops it). In Settings → Voice you can choose your language (English by default) and require the word "Hover" first, which is worth turning on if other people talk nearby.
 - **Live (Gemini):** click **Live** to have Gemini hear you and watch your screen continuously and answer by voice. It needs a Gemini API key. Just talk; talk over it to interrupt. Turn on Act to let it click and type (it still asks first; "Allow all in this chat" removes the pause). Switch Screen off to make it voice-only. It uses Gemini whichever model is selected in the header.
 - `Enter` sends, `Shift+Enter` adds a line, `Esc` hides the panel.
 - The model button in the header switches model at any time. Switching between providers mid-chat carries the conversation over as text.

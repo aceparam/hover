@@ -295,7 +295,7 @@ const LANGUAGES: [string, string][] = [
 
 let voiceState: VoiceState = 'off';
 let voiceError = '';
-/** What was said while Hover was still busy with the previous request. */
+/** What was said to interrupt Hover, sent as soon as it has stopped. */
 const spoken: string[] = [];
 
 const voice = new Voice({
@@ -314,8 +314,11 @@ const voice = new Voice({
     let request: string | null = text;
     if (state.settings.wakeWord) request = stripWakeWord(text);
     if (!request) return;
-    if (state.busy && /^(stop|cancel|never ?mind)[.!]?$/i.test(request)) {
+    if (state.busy) {
+      // Speaking while Hover is working interrupts it: the work in progress is dropped
+      // and what was just said is handled instead, as soon as the stop has taken effect.
       spoken.length = 0;
+      if (!/^(stop|cancel|wait|never ?mind)[.!]?$/i.test(request)) spoken.push(request);
       void api.stop();
       return;
     }
@@ -332,7 +335,6 @@ function flushSpoken(): void {
     updateListenPill();
     return;
   }
-  // Sentences spoken back to back while Hover was busy belong to one request.
   void api.send(spoken.splice(0).join(' '));
 }
 
