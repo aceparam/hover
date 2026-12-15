@@ -712,11 +712,11 @@ function renderSettings(): HTMLElement {
         'label',
         { class: 'check' },
         (() => {
-          const box = h('input', { type: 'checkbox', id: 'speak-replies', onChange: () => (box.checked || speaker.stop(), void setSetting({ speakReplies: box.checked })) });
+          const box = h('input', { type: 'checkbox', id: 'speak-replies', onChange: () => (box.checked ? speaker.warmUp() : speaker.stop(), void setSetting({ speakReplies: box.checked })) });
           box.checked = s.speakReplies;
           return box;
         })(),
-        h('span', {}, h('strong', {}, 'Speak replies aloud'), h('small', {}, 'Uses the voice built into your computer; nothing is sent anywhere. Esc, Stop, typing or speaking makes it stop talking.')),
+        h('span', {}, h('strong', {}, 'Speak replies aloud'), h('small', {}, 'A natural voice generated on this computer (English; other languages use the system voice). Nothing is sent anywhere. Esc, Stop, typing or speaking makes it stop talking.')),
       ),
       h(
         'div',
@@ -891,6 +891,7 @@ async function init(): Promise<void> {
     if (view === 'chat') inputEl?.focus();
   });
   speaker.language = state.settings.voiceLanguage;
+  if (state.settings.speakReplies) speaker.warmUp();
   api.onLive((e) => void onLiveEvent(e));
   api.onSettings((settings) => {
     state.settings = settings;

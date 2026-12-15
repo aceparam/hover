@@ -2,6 +2,7 @@
 // (git-ignored, bundled into the app). Skips files that are already there.
 //   whisper-base  — speech to text, multilingual, 8-bit quantized (~76 MB)
 //   silero-vad    — detects when someone is speaking (~2 MB)
+//   Piper voice   — text to speech for spoken replies (~63 MB)
 import fs from 'node:fs';
 import path from 'node:path';
 import { Readable } from 'node:stream';
@@ -16,7 +17,13 @@ const MODELS = [
     files: (f) => !f.startsWith('onnx/') && !f.startsWith('.') && f !== 'README.md',
     extra: ['onnx/encoder_model_quantized.onnx', 'onnx/decoder_model_merged_quantized.onnx'],
   },
-  { repo: 'onnx-community/silero-vad', revision: 'e71cae966052b992a7eca6b17738916ce0eca4ec', files: () => false, extra: ['onnx/model.onnx'] },
+  {
+    // Natural-sounding voice for spoken replies (Piper, trained on the public-domain LJ Speech recordings, ~63 MB).
+    repo: 'rhasspy/piper-voices',
+    revision: '58a8b9408e89ae616f72cdef2df05ebce43aa58d',
+    extra: ['en/en_US/ljspeech/medium/en_US-ljspeech-medium.onnx', 'en/en_US/ljspeech/medium/en_US-ljspeech-medium.onnx.json'],
+  },
+  { repo: 'onnx-community/silero-vad', revision: 'e71cae966052b992a7eca6b17738916ce0eca4ec', extra: ['onnx/model.onnx'] },
 ];
 
 async function download(url, file) {
@@ -36,7 +43,7 @@ const wanted = MODELS.map((m) => `${m.repo}@${m.revision}`).join('\n');
 if (fs.existsSync(stamp) && fs.readFileSync(stamp, 'utf8') === wanted) process.exit(0);
 
 for (const m of MODELS) {
-  const tree = await (await fetch(`${HOST}/api/models/${m.repo}/tree/${m.revision}`)).json();
+  const tree = m.files ? await (await fetch(`${HOST}/api/models/${m.repo}/tree/${m.revision}`)).json() : [];
   const names = [...tree.filter((e) => e.type === 'file' && m.files(e.path)).map((e) => e.path), ...m.extra];
   for (const name of names) {
     const fresh = await download(`${HOST}/${m.repo}/resolve/${m.revision}/${name}`, path.join('models', m.repo, name));

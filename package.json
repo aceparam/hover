@@ -31,7 +31,9 @@
     "esbuild": "^0.28.2",
     "jose": "^6.3.1",
     "marked": "^18.4.2",
+    "onnxruntime-web": "1.31.0-dev.20260914-8d85527a0",
     "openai": "^7.74.1",
+    "phonemizer": "^1.2.1",
     "typescript": "^7.0.2",
     "vitest": "^5.1.2",
     "ws": "^8.23.2"

@@ -13,6 +13,16 @@ await Promise.all([
   // On-device speech recognition runs in a module worker.
   build({ ...common, entryPoints: ['src/renderer/voice-worker.ts'], outfile: 'dist/renderer/voice-worker.js', platform: 'browser', format: 'esm', logOverride: { 'empty-import-meta': 'silent' } }),
 ]);
+// The natural voice for spoken replies. Node-only imports of its phoneme library are replaced by an empty module.
+await build({
+  ...common,
+  entryPoints: ['src/renderer/tts-worker.ts'],
+  outfile: 'dist/renderer/tts-worker.js',
+  platform: 'browser',
+  format: 'esm',
+  alias: { path: './scripts/stubs/empty.js', 'fs/promises': './scripts/stubs/empty.js' },
+  logOverride: { 'empty-import-meta': 'silent' },
+});
 fs.copyFileSync('src/renderer/mic-worklet.js', 'dist/renderer/mic-worklet.js');
 // The WebAssembly runtime the speech models run on.
 fs.mkdirSync('dist/renderer/ort', { recursive: true });

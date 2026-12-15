@@ -245,6 +245,27 @@ if ($p) { [Console]::OutputEncoding = [Text.Encoding]::UTF8; [Console]::Out.Writ
   await page.waitForSelector('#toggle-listen[aria-pressed="false"]');
   step('listening turns speech into a message without any typing');
 
+  // Spoken replies: the on-device voice turns a sentence into audible speech, faster than it takes to say it.
+  const spoken = await page.evaluate(async () => {
+    const worker = new Worker('tts-worker.js', { type: 'module' });
+    const next = () => new Promise((resolve) => (worker.onmessage = (e) => resolve(e.data)));
+    worker.postMessage({ type: 'init' });
+    const ready = await next();
+    if (ready.type !== 'ready') return { error: ready.message };
+    const started = performance.now();
+    worker.postMessage({ type: 'speak', id: 0, text: 'I opened Notepad and typed your note.' });
+    const audio = await next();
+    worker.terminate();
+    if (audio.type !== 'audio') return { error: audio.message };
+    let energy = 0;
+    for (const v of audio.samples) energy += v * v;
+    return { seconds: audio.samples.length / audio.rate, took: (performance.now() - started) / 1000, loudness: Math.sqrt(energy / audio.samples.length) };
+  });
+  assert.ok(!spoken.error, `voice failed: ${spoken.error}`);
+  assert.ok(spoken.seconds > 1 && spoken.seconds < 6, `a sentence should take a few seconds to say, got ${spoken.seconds}`);
+  assert.ok(spoken.loudness > 0.01, 'the audio is not silence');
+  step(`the reply voice speaks a ${spoken.seconds.toFixed(1)}s sentence, generated in ${spoken.took.toFixed(1)}s`);
+
   // Live mode: microphone and real screen frames stream out; speech, text and tool calls come back.
   await page.click('#toggle-live');
   await waitFor(() => liveSeen.setup && liveSeen.audio >= 3 && liveSeen.frames.length >= 1, 'live audio and a screen frame');
