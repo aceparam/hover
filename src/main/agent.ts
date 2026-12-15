@@ -78,6 +78,31 @@ export class Agent {
     this.deps.emit({ type: 'item', item: { ...item } });
   }
 
+  // ---- used by live mode, which has its own conversation with the model ----
+
+  /** Adds a line to the visible conversation. */
+  add(item: TranscriptItem): void {
+    this.push(item);
+  }
+
+  /** Extends an assistant line as its text arrives. */
+  appendText(id: string, delta: string): void {
+    const item = this.transcript.find((i) => i.id === id);
+    if (item?.kind !== 'assistant') return;
+    item.text += delta;
+    this.deps.emit({ type: 'text-delta', id, delta });
+  }
+
+  /** Tells the agent which picture coordinates from the model refer to. */
+  setFrame(frame: ScreenFrame): void {
+    this.lastFrame = frame;
+  }
+
+  /** Runs tool calls with the same checks and approvals as a normal turn, without the follow-up screenshot. */
+  runLiveTools(calls: ToolCall[], offered: ToolDef[], signal: AbortSignal): Promise<ToolResult[]> {
+    return this.runTools(calls, offered, false, signal);
+  }
+
   private setTool(id: string, status: Extract<TranscriptItem, { kind: 'tool' }>['status'], detail?: string): void {
     const item = this.transcript.find((i) => i.id === id);
     if (item?.kind === 'tool') {

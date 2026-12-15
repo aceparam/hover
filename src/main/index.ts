@@ -5,6 +5,7 @@ import { inputControlStatus, perform, shutDown, warmUp, type InputAction } from 
 import { Agent } from './agent';
 import { OAuthError, OpenAIOAuth, signedOut } from './auth/openai-oauth';
 import { captureScreen } from './capture';
+import { LiveSession } from './live';
 import { FakeProvider } from './providers/fake';
 import { ProviderRegistry } from './providers';
 import { UserFacingError } from './providers/types';
@@ -25,6 +26,10 @@ let store: Store;
 let registry: ProviderRegistry;
 let oauth: OpenAIOAuth;
 let agent: Agent;
+let live: LiveSession;
+/** End-to-end tests point live mode at a local stand-in for the service. */
+const LIVE_TEST_URL = E2E ? process.env.HOVER_E2E_LIVE_URL : undefined;
+const liveKey = (): string | undefined => (LIVE_TEST_URL ? 'test-key' : store.getApiKey('google'));
 let hotkeyRegistered = false;
 let quitting = false;
 
@@ -141,10 +146,12 @@ function createTray(): void {
 function updateTrayMenu(): void {
   if (!tray) return;
   const listening = store.getSettings().listening;
-  tray.setToolTip(listening ? 'Hover (listening)' : 'Hover');
+  const isLive = live?.current === 'on' || live?.current === 'connecting';
+  tray.setToolTip(isLive ? 'Hover (live: sharing microphone and screen with Gemini)' : listening ? 'Hover (listening)' : 'Hover');
   tray.setContextMenu(
     Menu.buildFromTemplate([
       { label: 'Show Hover', click: showWindow },
+      ...(isLive ? [{ label: 'Stop live mode', click: () => live.stop() }] : []),
       { label: 'Listening', type: 'checkbox', checked: listening, click: (item) => applySettings({ listening: item.checked }) },
       { label: 'New chat', click: () => (agent.newChat(), showWindow()) },
       { type: 'separator' },
@@ -205,6 +212,7 @@ function state(): AppState {
     connections: registry.status(),
     transcript: agent.getTranscript(),
     busy: agent.busy,
+    live: live.current,
     version: app.getVersion(),
     hotkeyRegistered,
     credentialsPersistent: store.persistent,
@@ -235,6 +243,7 @@ function registerIpc(): void {
     if (typeof patch.launchAtLogin === 'boolean' && app.isPackaged) app.setLoginItemSettings({ openAtLogin: patch.launchAtLogin });
     const saved = store.updateSettings(patch);
     if (saved.actionsEnabled) warmUp();
+    live.settingsChanged();
     updateTrayMenu();
     return saved;
   });
@@ -290,6 +299,7 @@ function registerIpc(): void {
       await store.setApiKey(provider, undefined);
     }
     registry.invalidate(provider);
+    if (provider === 'google') live.stop();
     const settings = store.getSettings();
     if (settings.model?.provider === provider && registry.status().find((c) => c.provider === provider)?.method === null) store.updateSettings({ model: null });
     return { connections: registry.status(), note };
@@ -299,10 +309,32 @@ function registerIpc(): void {
     if (typeof text !== 'string') return;
     // A spoken request can arrive while Hover is hidden: show the reply without taking focus.
     if (win && !win.isVisible()) win.showInactive();
-    void agent.send(text);
+    // In live mode a typed message joins the live conversation.
+    if (live.current === 'on') live.text(text.trim().slice(0, 8000));
+    else void agent.send(text);
   });
   handle('stop', () => agent.stop());
-  handle('newChat', () => agent.newChat());
+  handle('newChat', () => {
+    agent.newChat();
+    void live.restart(true);
+  });
+
+  handle('setLive', async (on: unknown) => {
+    if (on !== true) {
+      live.stop();
+      return { ok: true };
+    }
+    if (process.platform === 'darwin' && !(await systemPreferences.askForMediaAccess('microphone').catch(() => false))) {
+      return { ok: false, error: 'Hover is not allowed to use the microphone. Allow it in System Settings → Privacy & Security → Microphone.' };
+    }
+    if (!liveKey()) return { ok: false, error: 'Live mode uses Gemini. Add a Gemini API key in Settings first.' };
+    // Live means seeing the screen continuously; the Screen switch shows it and can turn that part off.
+    if (!store.getSettings().screenAccess) applySettings({ screenAccess: true });
+    return live.start();
+  });
+  ipcMain.on('hover:liveAudio', (event, pcm: unknown) => {
+    if (win && event.sender === win.webContents && pcm instanceof ArrayBuffer) live.audio(Buffer.from(pcm));
+  });
   handle('resolveApproval', (id: unknown, decision: unknown) => {
     if (typeof id === 'string' && (decision === 'once' || decision === 'chat' || decision === 'deny')) agent.resolveApproval(id, decision as ApprovalDecision);
   });
@@ -370,6 +402,20 @@ if (!app.requestSingleInstanceLock()) {
       platform: process.platform,
     });
 
+    live = new LiveSession({
+      apiKey: liveKey,
+      baseUrl: LIVE_TEST_URL,
+      getSettings: () => store.getSettings(),
+      agent,
+      // Smaller and lighter than a one-off screenshot: a frame goes out every second.
+      capture: () => captureScreen(win, { maxEdge: 1280, quality: 70, keepWindow: true }),
+      emit: (event) => {
+        if (win && !win.isDestroyed()) win.webContents.send('hover:live', event);
+        if (event.type === 'state') updateTrayMenu();
+      },
+      platform: process.platform,
+    });
+
     registerIpc();
     if (store.getSettings().actionsEnabled) warmUp();
     win = createWindow();
@@ -388,6 +434,7 @@ if (!app.requestSingleInstanceLock()) {
   app.on('will-quit', () => {
     globalShortcut.unregisterAll();
     shutDown();
+    live?.stop();
   });
   // Hover lives in the tray; closing the window does not quit it.
   app.on('window-all-closed', () => undefined);

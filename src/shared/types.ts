@@ -67,6 +67,15 @@ export type ChatEvent =
   | { type: 'busy'; busy: boolean }
   | { type: 'reset' };
 
+/** Live mode: microphone and screen streamed to Gemini's Live API. */
+export type LiveState = 'off' | 'connecting' | 'on' | 'error';
+export type LiveEvent =
+  | { type: 'state'; state: LiveState; message?: string }
+  /** Spoken reply: 16-bit mono PCM, base64. */
+  | { type: 'audio'; data: string; rate: number }
+  /** The user spoke over the reply: stop playing it. */
+  | { type: 'interrupted' };
+
 export interface PermissionStatus {
   platform: NodeJS.Platform;
   /** macOS Screen Recording permission; 'granted' elsewhere. */
@@ -83,6 +92,7 @@ export interface AppState {
   connections: ConnectionStatus[];
   transcript: TranscriptItem[];
   busy: boolean;
+  live: LiveState;
   version: string;
   /** False when another app already owns the configured hotkey. */
   hotkeyRegistered: boolean;
@@ -113,4 +123,9 @@ export interface HoverApi {
   onChatEvent(cb: (e: ChatEvent) => void): () => void;
   onShown(cb: () => void): () => void;
   onSettings(cb: (settings: Settings) => void): () => void;
+  /** Turns live mode on or off. Resolves with an error message when it could not start. */
+  setLive(on: boolean): Promise<{ ok: boolean; error?: string }>;
+  /** Microphone audio for live mode: 16 kHz, 16-bit mono PCM. */
+  liveAudio(pcm: ArrayBuffer): void;
+  onLive(cb: (e: LiveEvent) => void): () => void;
 }

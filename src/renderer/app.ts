@@ -1,8 +1,9 @@
 import DOMPurify from 'dompurify';
 import { marked } from 'marked';
+import { LiveAudio } from './live-audio';
 import { stripWakeWord } from './speech-segmenter';
 import { Voice, type VoiceState } from './voice';
-import { PROVIDERS, type HoverApi, type AppState, type ChatEvent, type ConnectionStatus, type ModelInfo, type PermissionStatus, type ProviderId, type TranscriptItem } from '../shared/types';
+import { PROVIDERS, type HoverApi, type AppState, type LiveEvent, type ChatEvent, type ConnectionStatus, type ModelInfo, type PermissionStatus, type ProviderId, type TranscriptItem } from '../shared/types';
 
 declare global {
   interface Window {
@@ -44,6 +45,7 @@ const ICONS = {
   eye: '<path d="M2 12s3.6-7 10-7 10 7 10 7-3.6 7-10 7-10-7-10-7z"/><circle cx="12" cy="12" r="3"/>',
   pointer: '<path d="M5 3l14 8-6 2-2 6z"/>',
   send: '<path d="M12 19V5M5 12l7-7 7 7"/>',
+  live: '<circle cx="12" cy="12" r="3" fill="currentColor"/><path d="M6.3 6.3a8 8 0 0 0 0 11.4M17.7 6.3a8 8 0 0 1 0 11.4"/>',
   mic: '<rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3"/>',
   stop: '<rect x="7" y="7" width="10" height="10" rx="1.5" fill="currentColor"/>',
 };
@@ -210,7 +212,7 @@ function renderComposer(): HTMLElement {
   inputEl = h('textarea', {
     id: 'input',
     rows: '1',
-    placeholder: state.settings.model ? 'Ask Hover…' : 'Connect a model to start',
+    placeholder: liveActive() ? 'Live: just talk, or type here' : state.settings.model ? 'Ask Hover…' : 'Connect a model to start',
     onInput: () => {
       draft = inputEl!.value;
       autosize();
@@ -242,7 +244,8 @@ function renderComposer(): HTMLElement {
         { class: 'composer-row' },
         toggle('toggle-screen', 'Screen', s.screenAccess ? 'Hover sees your screen with each message. Click to turn off.' : 'Let Hover see your screen with each message', s.screenAccess, 'eye', () => setSetting({ screenAccess: !s.screenAccess })),
         toggle('toggle-act', 'Act', s.actionsEnabled ? 'Hover can click and type in your apps, asking first. Click to turn off.' : 'Let Hover click and type in your apps (it asks first)', s.actionsEnabled, 'pointer', () => setSetting({ actionsEnabled: !s.actionsEnabled })),
-        toggle('toggle-listen', LISTEN_TEXT[voiceState], 'Talk instead of typing. Hover keeps listening and sends what you say; speech is turned into text on this computer.', voiceState !== 'off' && voiceState !== 'error', 'mic', () => setListening(!state.settings.listening)),
+        toggle('toggle-live', state.live === 'connecting' ? 'Connecting…' : 'Live', liveActive() ? 'Live: Gemini hears your microphone and sees your screen continuously. Click to stop.' : 'Go live with Gemini: it hears you and sees your screen continuously, and answers by voice. Audio and screen are streamed to Google while this is on.', liveActive(), 'live', () => setLive(!liveActive())),
+        liveActive() ? null : toggle('toggle-listen', LISTEN_TEXT[voiceState], 'Talk instead of typing. Hover keeps listening and sends what you say; speech is turned into text on this computer.', voiceState !== 'off' && voiceState !== 'error', 'mic', () => setListening(!state.settings.listening)),
         h('div', { class: 'spacer' }),
         sendBtn,
       ),
@@ -251,6 +254,7 @@ function renderComposer(): HTMLElement {
         note.hidden = !voiceError;
         return note;
       })(),
+      liveError ? h('div', { class: 'voice-note', id: 'live-note' }, liveError) : null,
     ),
   );
 }
@@ -270,7 +274,7 @@ async function setSetting(patch: Partial<AppState['settings']>): Promise<void> {
 function submit(): void {
   const text = draft.trim();
   if (!text || state.busy) return;
-  if (!state.settings.model) {
+  if (!state.settings.model && state.live !== 'on') {
     if (connected().length) toggleMenu();
     else openSettings();
     return;
@@ -350,7 +354,7 @@ function updateListenPill(): void {
 
 /** Opens or closes the microphone to match the saved setting. */
 async function syncVoice(): Promise<void> {
-  const want = state.settings.listening;
+  const want = state.settings.listening && !liveActive();
   if (want && !voice.running) {
     if (!(await api.requestMicrophone())) {
       voiceError = 'Hover is not allowed to use the microphone. Allow it in System Settings → Privacy & Security → Microphone.';
@@ -369,6 +373,51 @@ async function setListening(on: boolean): Promise<void> {
   state.settings = await api.updateSettings({ listening: on });
   await syncVoice();
   updateListenPill();
+}
+
+// ---------- live mode ----------
+
+let liveError = '';
+const liveAudio = new LiveAudio((pcm) => api.liveAudio(pcm));
+const liveActive = (): boolean => state.live === 'on' || state.live === 'connecting';
+
+async function setLive(on: boolean): Promise<void> {
+  liveError = '';
+  if (!on) {
+    await api.setLive(false);
+    return;
+  }
+  state.live = 'connecting';
+  render();
+  const res = await api.setLive(true);
+  if (!res.ok) {
+    state.live = 'off';
+    liveError = res.error ?? '';
+    render();
+  }
+}
+
+async function onLiveEvent(e: LiveEvent): Promise<void> {
+  if (e.type === 'audio') return liveAudio.play(e.data, e.rate);
+  if (e.type === 'interrupted') return liveAudio.flush();
+  const was = state.live;
+  state.live = e.state;
+  if (e.state === 'error') liveError = e.message ?? 'Live mode stopped.';
+  if (e.state === 'on' && was !== 'on') {
+    // Live takes over the microphone from on-device listening.
+    if (voice.running) voice.stop();
+    try {
+      await liveAudio.start();
+    } catch (err) {
+      const name = err instanceof DOMException ? err.name : '';
+      liveError = name === 'NotFoundError' ? 'No microphone was found.' : 'Hover could not open the microphone. Allow it in your system privacy settings.';
+      void api.setLive(false);
+    }
+  } else if (e.state === 'off' || e.state === 'error') {
+    liveAudio.stop();
+    void syncVoice();
+  }
+  render();
 }
 
 // ---------- model menu ----------
@@ -810,6 +859,7 @@ async function init(): Promise<void> {
   api.onShown(() => {
     if (view === 'chat') inputEl?.focus();
   });
+  api.onLive((e) => void onLiveEvent(e));
   api.onSettings((settings) => {
     state.settings = settings;
     void syncVoice().then(render);

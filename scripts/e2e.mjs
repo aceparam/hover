@@ -8,6 +8,7 @@
 // On Windows: npm install --no-save playwright && npm run e2e
 import { spawn } from 'node:child_process';
 import fs from 'node:fs';
+import http from 'node:http';
 import { createRequire } from 'node:module';
 import os from 'node:os';
 import path from 'node:path';
@@ -21,11 +22,39 @@ const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'hover-e2e-'));
 const shots = process.env.HOVER_E2E_SHOTS;
 if (shots) fs.mkdirSync(shots, { recursive: true });
 
+// A local stand-in for Gemini's Live API, for the live-mode step.
+const { WebSocketServer } = require('ws');
+const liveSeen = { setup: null, audio: 0, frames: [], toolResponses: [], closed: false };
+let liveSocket;
+const liveHttp = http.createServer((_req, res) => res.writeHead(404).end());
+new WebSocketServer({ server: liveHttp }).on('connection', (ws) => {
+  liveSocket = ws;
+  ws.on('close', () => (liveSeen.closed = true));
+  ws.on('message', (data) => {
+    const m = JSON.parse(data.toString());
+    if (m.setup) {
+      liveSeen.setup = m.setup;
+      ws.send(JSON.stringify({ setupComplete: {} }));
+    }
+    if (m.realtimeInput?.audio) liveSeen.audio++;
+    if (m.realtimeInput?.video) liveSeen.frames.push(m.realtimeInput.video);
+    if (m.toolResponse) liveSeen.toolResponses.push(m.toolResponse);
+  });
+});
+await new Promise((r) => liveHttp.listen(0, '127.0.0.1', r));
+const waitFor = async (check, what) => {
+  for (let i = 0; i < 300; i++) {
+    if (check()) return;
+    await new Promise((r) => setTimeout(r, 100));
+  }
+  throw new Error(`timed out waiting for ${what}`);
+};
+
 const app = await electron.launch({
   executablePath: electronPath,
   // A recorded sentence stands in for the microphone.
   args: ['.', '--no-sandbox', '--use-fake-device-for-media-stream', `--use-file-for-fake-audio-capture=${path.resolve('test/fixtures/speech.wav')}%noloop`],
-  env: { ...process.env, HOVER_E2E: '1', HOVER_E2E_FAKE: '1', HOVER_USER_DATA: path.join(tmp, 'data') },
+  env: { ...process.env, HOVER_E2E: '1', HOVER_E2E_FAKE: '1', HOVER_USER_DATA: path.join(tmp, 'data'), HOVER_E2E_LIVE_URL: `http://127.0.0.1:${liveHttp.address().port}` },
 });
 let failed = false;
 try {
@@ -151,11 +180,38 @@ $f.Controls.Add($t)
   await page.click('#toggle-listen');
   await page.waitForSelector('#toggle-listen[aria-pressed="false"]');
   step('listening turns speech into a message without any typing');
+
+  // Live mode: microphone and real screen frames stream out; speech, text and tool calls come back.
+  await page.click('#toggle-live');
+  await waitFor(() => liveSeen.setup && liveSeen.audio >= 3 && liveSeen.frames.length >= 1, 'live audio and a screen frame');
+  assert.equal(liveSeen.frames[0].mimeType, 'image/jpeg');
+  const jpeg = Buffer.from(liveSeen.frames[0].data, 'base64');
+  assert.ok(jpeg[0] === 0xff && jpeg[1] === 0xd8 && jpeg.length > 2000, 'the frame is a real JPEG of the screen');
+  assert.ok(liveSeen.setup.tools[0].functionDeclarations.some((f) => f.name === 'wait'));
+  await page.waitForSelector('#toggle-live[aria-pressed="true"]');
+  liveSocket.send(JSON.stringify({ serverContent: { inputTranscription: { text: 'can you hear me' } } }));
+  liveSocket.send(JSON.stringify({ serverContent: { modelTurn: { parts: [{ inlineData: { mimeType: 'audio/pcm;rate=24000', data: Buffer.alloc(4800).toString('base64') } }] } } }));
+  liveSocket.send(JSON.stringify({ serverContent: { outputTranscription: { text: 'Loud and clear.' } } }));
+  liveSocket.send(JSON.stringify({ serverContent: { turnComplete: true } }));
+  await page.locator('.msg.user', { hasText: 'can you hear me' }).waitFor();
+  await page.locator('.msg.assistant', { hasText: 'Loud and clear.' }).waitFor();
+  liveSocket.send(JSON.stringify({ toolCall: { functionCalls: [{ id: 'fc1', name: 'wait', args: { seconds: 0.2 } }] } }));
+  await waitFor(() => liveSeen.toolResponses.length === 1, 'tool response');
+  assert.equal(liveSeen.toolResponses[0].functionResponses[0].response.output, 'Done.');
+  await shot('6-live');
+  await page.click('#toggle-live');
+  await page.waitForSelector('#toggle-live[aria-pressed="false"]');
+  await waitFor(() => liveSeen.closed, 'live connection to close');
+  const audioAfterStop = liveSeen.audio;
+  await page.waitForTimeout(500);
+  assert.equal(liveSeen.audio, audioAfterStop, 'nothing is streamed after live is turned off');
+  step('live mode streams microphone and screen, shows the reply, runs a tool and stops cleanly');
 } catch (err) {
   failed = true;
   console.error(err);
 } finally {
   await app.close().catch(() => undefined);
+  liveHttp.close();
   fs.rmSync(tmp, { recursive: true, force: true });
 }
 process.exit(failed ? 1 : 0);

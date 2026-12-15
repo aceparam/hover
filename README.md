@@ -18,6 +18,7 @@ Hover is an early build (0.1.0).
 | Model providers | Each adapter is tested against a local mock of its API (request format, streaming, tool calls). **None has been run against the live service yet**, because no accounts were available during development. |
 | Sign in with ChatGPT | Implemented from OpenAI's published protocol and tested against a local stand-in for their auth server. Not yet tried against OpenAI. See the note under [Connecting a model](#connecting-a-model). |
 | Voice (always listening) | Tested end to end in CI on Linux and Windows with a recorded sentence played in as the microphone: it is heard, turned into text on-device and sent. **Not yet tried with a real microphone**, so accuracy in a real room, with accents or background noise, is unverified. |
+| Live mode (Gemini) | Built from Google's Live API documentation and tested end to end in CI against a local stand-in for that service: real microphone audio and real screen frames are streamed, replies are shown and played, tool calls run with approval. **Not yet run against Google's real service**, so the model choice, how well it points at things on screen, and session length are unverified. |
 | Installers | Unsigned. They build for all three systems in the Package workflow, but none has been installed and opened yet. |
 
 ## Run it
@@ -66,11 +67,13 @@ API keys are billed per use by the provider, separately from any chat subscripti
 - **Model output is validated before anything runs.** Only tools that were offered in that turn can run, inputs are checked against their schema, links must be `http(s)`, and typed text is always passed to the operating system as data.
 - **Credentials are encrypted with the OS keychain** (Keychain on macOS, DPAPI on Windows, libsecret/KWallet on Linux) before being written. If no keychain is available, they are kept in memory for the session and never written to disk.
 - **Listening is off until you turn it on, and audio stays on your computer.** With Listen on, the microphone stays open (also while Hover is hidden; the tray icon says "listening"). Speech is detected and turned into text by models that ship inside the app ([Silero VAD](https://huggingface.co/onnx-community/silero-vad), MIT, and [Whisper base](https://huggingface.co/onnx-community/whisper-base), Apache-2.0). No audio is stored or sent anywhere; only the resulting text goes to your chosen provider, exactly like a typed message. Approving an action still takes a click: it cannot be done by voice, so something said near your computer cannot make Hover act.
+- **Live mode streams to Google while it is on.** With Live on, your microphone audio and (while Screen is on) a picture of your screen about once a second go to Google's Gemini Live API continuously, not only when you ask something. That is the point of the mode and the reason it is fast, and it is different from Listen, where audio never leaves your computer. Live is never on by itself: it starts when you click it, stops when you click it again or quit, and does not come back on after a restart. The tray icon says so while it is on. Google's terms for your API key apply; on the free tier Google may use what you send to improve its products.
 - **Chats are not saved.** A conversation lives in memory until you start a new chat or quit.
 
 ## Using it
 
 - **Talk instead of typing:** turn on **Listen** (the pill under the message box, or the tray menu). Hover then keeps listening, also after a restart and while hidden. Say what you want and pause; about a second of silence sends it. Say "stop" to cancel a reply in progress. In Settings → Voice you can choose your language (English by default) and require the word "Hover" first, which is worth turning on if other people talk nearby.
+- **Live (Gemini):** click **Live** to have Gemini hear you and watch your screen continuously and answer by voice. It needs a Gemini API key. Just talk; talk over it to interrupt. Turn on Act to let it click and type (it still asks first; "Allow all in this chat" removes the pause). Switch Screen off to make it voice-only. It uses Gemini whichever model is selected in the header.
 - `Enter` sends, `Shift+Enter` adds a line, `Esc` hides the panel.
 - The model button in the header switches model at any time. Switching between providers mid-chat carries the conversation over as text.
 - With Screen on, "this", "here" and "that error" refer to what is on your screen.
@@ -124,6 +127,7 @@ Acting uses one provider-neutral set of tools (`click`, `type_text`, `press_keys
 - No drag-and-drop, and no reading of app contents other than by screenshot.
 - Installers are unsigned. macOS and Windows will warn on first launch, and on macOS the screen and accessibility permissions have to be granted again after each new build, because the system ties them to the app's signature.
 - Voice: Hover does not speak its replies. Anything it hears is sent unless the "Hover" wake word is on, so a conversation in the room or a video playing aloud becomes messages. Speech recognition uses the small Whisper "base" model, which is fast on a laptop CPU but less accurate than cloud dictation, especially outside English. The models add about 110 MB to the app.
+- Live mode sends at most one screen frame per second (the Live API's limit), so it sees changes with up to a second's delay; it is not true video. Hover picks the newest live model your key lists. Each frame and second of audio counts against your Gemini quota, so the free tier can run out during long sessions.
 - No auto-update.
 
 ## Decisions left to the owner

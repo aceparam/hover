@@ -14,11 +14,24 @@ const delay = (ms: number) => new Promise((r) => setTimeout(r, ms));
  * model. Hover's own window is excluded: on macOS and Windows through content
  * protection, on Linux by hiding it for the moment of the capture.
  */
-export async function captureScreen(win: BrowserWindow | null): Promise<Capture> {
-  const display = screen.getDisplayNearestPoint(screen.getCursorScreenPoint());
-  const size = fitSize(Math.round(display.size.width * display.scaleFactor), Math.round(display.size.height * display.scaleFactor));
+export interface CaptureOptions {
+  /** Longest edge of the image in pixels. Default: the largest size models take without resizing. */
+  maxEdge?: number;
+  /** JPEG quality, 1-100. */
+  quality?: number;
+  /** Linux only: skip hiding Hover's window. Used for continuous capture, where hiding would make it flicker. */
+  keepWindow?: boolean;
+}
 
-  const hideForCapture = process.platform === 'linux' && win !== null && !win.isDestroyed() && win.isVisible();
+export async function captureScreen(win: BrowserWindow | null, options: CaptureOptions = {}): Promise<Capture> {
+  const display = screen.getDisplayNearestPoint(screen.getCursorScreenPoint());
+  let size = fitSize(Math.round(display.size.width * display.scaleFactor), Math.round(display.size.height * display.scaleFactor));
+  if (options.maxEdge && Math.max(size.width, size.height) > options.maxEdge) {
+    const k = options.maxEdge / Math.max(size.width, size.height);
+    size = { width: Math.round(size.width * k), height: Math.round(size.height * k) };
+  }
+
+  const hideForCapture = !options.keepWindow && process.platform === 'linux' && win !== null && !win.isDestroyed() && win.isVisible();
   if (hideForCapture) {
     win.hide();
     await delay(150);
@@ -37,7 +50,7 @@ export async function captureScreen(win: BrowserWindow | null): Promise<Capture>
   if (!thumb || thumb.isEmpty()) throw new UserFacingError(screenPermissionHelp());
   const actual = thumb.getSize();
   return {
-    image: { mediaType: 'image/jpeg', base64: thumb.toJPEG(80).toString('base64') },
+    image: { mediaType: 'image/jpeg', base64: thumb.toJPEG(options.quality ?? 80).toString('base64') },
     frame: { image: actual, bounds: display.bounds },
   };
 }
