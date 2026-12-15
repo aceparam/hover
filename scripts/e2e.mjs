@@ -75,15 +75,14 @@ try {
       await page.locator('.tool.pending').waitFor();
       await shot('2-approval');
       await page.click('.approve .btn:has-text("Decline")');
-      await lastAssistant().filter({ hasText: 'Not done' }).waitFor();
-      assert.match(await lastAssistant().innerText(), /declined/);
+      // Wait on the end of the streamed reply, not its first words.
+      await lastAssistant().filter({ hasText: 'Not done: The user declined this action.' }).waitFor();
       step('declined action is reported to the model and not performed');
 
       await send('type hello-aloft at 200,150');
       await page.locator('.tool.pending').waitFor();
       await page.click('.approve .btn:has-text("Allow all in this chat")');
-      await lastAssistant().filter({ hasText: 'Typed it' }).waitFor({ timeout: 20_000 });
-      assert.match(await lastAssistant().innerText(), /Saw result screenshot: yes/);
+      await lastAssistant().filter({ hasText: 'Typed it. Saw result screenshot: yes.' }).waitFor({ timeout: 20_000 });
       await shot('3-acted');
       await new Promise((r) => setTimeout(r, 300));
       assert.equal(fs.readFileSync(out, 'utf8'), 'hello-aloft\n');
