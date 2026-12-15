@@ -114,7 +114,7 @@ Acting uses one provider-neutral set of tools (`click`, `type_text`, `press_keys
 ## Known limitations
 
 - macOS input control is unverified on a real machine, and Windows only on a CI runner (see Status).
-- On Windows each action starts a short PowerShell script, so actions take about a second each.
+- On Windows each action starts a short PowerShell script, so each action has a short delay (not yet measured on a desktop PC).
 - Screenshots stay in the conversation for its whole length, so long Screen/Act sessions use more tokens. Start a new chat to reset.
 - One display is captured at a time: the one the pointer is on.
 - No drag-and-drop, and no reading of app contents other than by screenshot.
