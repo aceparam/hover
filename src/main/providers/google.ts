@@ -2,17 +2,52 @@ import { ApiError, GoogleGenAI, type Content, type Part } from '@google/genai';
 import type { ModelInfo } from '../../shared/types';
 import { type ChatSession, type ImageData, type Provider, type SeedMessage, type StepOptions, type StepResult, type ToolCall, type ToolResult, UserFacingError } from './types';
 
-function friendly(err: unknown, signal?: AbortSignal): Error {
+/** Google's own explanation, pulled out of the JSON the SDK puts in the error message. */
+function reason(err: ApiError): string {
+  try {
+    const inner = (JSON.parse(err.message) as { error?: { message?: string } }).error?.message;
+    if (inner) return inner.split('\n')[0]!.slice(0, 300);
+  } catch {
+    /* not JSON */
+  }
+  return err.message.slice(0, 300);
+}
+
+function friendly(err: unknown, signal?: AbortSignal, model?: string): Error {
   if (signal?.aborted) return err instanceof Error ? err : new Error('aborted');
   if (err instanceof ApiError) {
+    const why = reason(err);
     if (err.status === 400 && /API key/i.test(err.message)) return new UserFacingError('Google rejected the API key. Check it in Settings.');
-    if (err.status === 401 || err.status === 403) return new UserFacingError('Google rejected the API key, or it lacks access to this model. Check it in Settings.');
-    if (err.status === 404) return new UserFacingError('That Gemini model is not available to this API key. Pick another model.');
-    if (err.status === 429) return new UserFacingError('Gemini rate limit or quota reached. Wait a moment and try again.');
-    return new UserFacingError(`Gemini error ${err.status}: ${err.message}`);
+    if (err.status === 401 || err.status === 403) return new UserFacingError(`Google rejected the API key, or it lacks access to this model. Google says: ${why}`);
+    if (err.status === 404) return new UserFacingError(`Google could not serve the model${model ? ` "${model}"` : ''} with this API key. Pick another model. Google says: ${why}`);
+    if (err.status === 429) return new UserFacingError(`Gemini rate limit or quota reached for this model. Wait, or pick another model. Google says: ${why}`);
+    return new UserFacingError(`Gemini error ${err.status}: ${why}`);
   }
   if (err instanceof TypeError) return new UserFacingError('Could not reach Google. Check your internet connection.');
   return err instanceof Error ? err : new Error(String(err));
+}
+
+/**
+ * Orders Gemini models so the best default comes first. Google's list is not in
+ * release order and still includes models it no longer serves to new keys, so
+ * taking its first entry can select a model that answers 404.
+ * Order: the "-latest" aliases (flash first, as it is on the free tier), then
+ * newest version, stable before preview, flash before pro before the rest.
+ */
+export function rankGeminiModels<T extends { id: string }>(models: T[]): T[] {
+  const key = (id: string): number[] => {
+    const alias = /-latest$/.test(id) ? 0 : 1;
+    const version = Number(/^gemini-(\d+(?:\.\d+)?)/.exec(id)?.[1] ?? 0);
+    const unstable = /preview|exp/.test(id) ? 1 : 0;
+    const family = /flash-lite/.test(id) ? 2 : /flash/.test(id) ? 0 : /pro/.test(id) ? 1 : 3;
+    return [alias, -version, unstable, family];
+  };
+  return [...models].sort((a, b) => {
+    const ka = key(a.id);
+    const kb = key(b.id);
+    for (let i = 0; i < ka.length; i++) if (ka[i] !== kb[i]) return ka[i]! - kb[i]!;
+    return a.id.localeCompare(b.id);
+  });
 }
 
 const imagePart = (image: ImageData): Part => ({ inlineData: { mimeType: image.mediaType, data: image.base64 } });
@@ -78,7 +113,7 @@ class GeminiSession implements ChatSession {
         }
       }
     } catch (err) {
-      throw friendly(err, opts.signal);
+      throw friendly(err, opts.signal, this.model);
     }
     if (opts.signal.aborted) throw new Error('aborted');
 
@@ -122,7 +157,7 @@ export class GoogleProvider implements Provider {
         if (m.supportedActions && !m.supportedActions.includes('generateContent')) continue;
         models.push({ provider: 'google', id, label: m.displayName || id });
       }
-      return models;
+      return rankGeminiModels(models);
     } catch (err) {
       throw friendly(err);
     }

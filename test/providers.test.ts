@@ -4,7 +4,7 @@
 import { afterEach, describe, expect, it } from 'vitest';
 import { availableTools } from '../src/main/actions/tools';
 import { AnthropicProvider } from '../src/main/providers/anthropic';
-import { GoogleProvider } from '../src/main/providers/google';
+import { GoogleProvider, rankGeminiModels } from '../src/main/providers/google';
 import { OpenAIProvider } from '../src/main/providers/openai';
 import type { ChatSession, ImageData, StepResult } from '../src/main/providers/types';
 import { mockServer, sse, type MockServer } from './helpers';
@@ -215,5 +215,19 @@ describe('Gemini', () => {
       },
     }));
     expect(await new GoogleProvider('k', server.url).listModels()).toEqual([{ provider: 'google', id: 'gemini-pro-x', label: 'Gemini Pro X' }]);
+  });
+
+  it('puts a servable, current model first so the default is not a retired one', () => {
+    const ids = ['gemini-1.5-flash', 'gemini-2.0-flash', 'gemini-3.5-pro-preview', 'gemini-3.5-flash-lite', 'gemini-3.5-pro', 'gemini-3.5-flash', 'gemini-pro-latest', 'gemini-flash-latest'];
+    expect(rankGeminiModels(ids.map((id) => ({ id }))).map((m) => m.id)).toEqual([
+      'gemini-flash-latest', 'gemini-pro-latest', 'gemini-3.5-flash', 'gemini-3.5-pro', 'gemini-3.5-flash-lite', 'gemini-3.5-pro-preview', 'gemini-2.0-flash', 'gemini-1.5-flash',
+    ]);
+  });
+
+  it("passes on Google's own reason when a model cannot be served", async () => {
+    server = await mockServer(() => ({ status: 404, json: { error: { code: 404, message: 'This model is no longer available to new users.', status: 'NOT_FOUND' } } }));
+    const session = new GoogleProvider('k', server.url).createSession('gemini-old', []);
+    session.addUser('hi');
+    await expect(run(session)).rejects.toThrow(/"gemini-old".*no longer available to new users/);
   });
 });
