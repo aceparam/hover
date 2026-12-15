@@ -299,7 +299,7 @@ export class Agent {
           const shot = await this.deps.capture();
           this.lastFrame = shot.frame;
           last.image = shot.image;
-          last.text = 'Done. The attached screenshot shows the screen after this action.';
+          last.text = `${last.text} The attached screenshot shows the screen after this action.`;
         } catch {
           /* the action still succeeded; the model can call take_screenshot */
         }

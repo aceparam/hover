@@ -168,23 +168,26 @@ $f.Controls.Add($t)
         child.stderr.on('data', (d) => (out += d));
         child.on('close', () => resolve(out.trim()));
       });
-    // Reads what Notepad contains through Windows' accessibility interface.
+    // Reads the text in Notepad's edit box straight from the control.
     const readNotepad = () =>
-      ps(`Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes
-$root = [System.Windows.Automation.AutomationElement]::RootElement
-$all = $root.FindAll('Children', [System.Windows.Automation.Condition]::TrueCondition)
-foreach ($w in $all) {
-  if ($w.Current.Name -notmatch 'Notepad') { continue }
-  foreach ($type in 'Document', 'Edit') {
-    $cond = New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::ControlTypeProperty, [System.Windows.Automation.ControlType]::$type)
-    $el = $w.FindFirst('Descendants', $cond)
-    if ($el) {
-      $p = $null
-      if ($el.TryGetCurrentPattern([System.Windows.Automation.TextPattern]::Pattern, [ref]$p)) { [Console]::Out.Write($p.DocumentRange.GetText(-1)); exit }
-      if ($el.TryGetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern, [ref]$p)) { [Console]::Out.Write($p.Current.Value); exit }
+      ps(`Add-Type @"
+using System; using System.Text; using System.Runtime.InteropServices;
+public static class Np {
+  [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern IntPtr FindWindowEx(IntPtr parent, IntPtr after, string cls, string title);
+  [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern IntPtr SendMessage(IntPtr h, uint msg, IntPtr w, StringBuilder l);
+  static string Read(IntPtr h) { var s = new StringBuilder(4096); SendMessage(h, 0x000D, (IntPtr)4096, s); return s.ToString(); }
+  public static string Text(IntPtr top) {
+    foreach (var cls in new[] { "Edit", "RichEditD2DPT", "RichEdit50W" }) {
+      IntPtr e = FindWindowEx(top, IntPtr.Zero, cls, null);
+      if (e == IntPtr.Zero) { IntPtr mid = FindWindowEx(top, IntPtr.Zero, "NotepadTextBox", null); if (mid != IntPtr.Zero) e = FindWindowEx(mid, IntPtr.Zero, cls, null); }
+      if (e != IntPtr.Zero) return Read(e);
     }
+    return "<no edit control found>";
   }
-}`);
+}
+"@
+$p = Get-Process notepad -ErrorAction SilentlyContinue | Where-Object { $_.MainWindowHandle -ne 0 } | Select-Object -First 1
+if ($p) { [Console]::OutputEncoding = [Text.Encoding]::UTF8; [Console]::Out.Write([Np]::Text($p.MainWindowHandle)) }`);
     try {
       await new Promise((r) => setTimeout(r, 4000));
       await page.click('[aria-label="New chat"]');
