@@ -33,6 +33,13 @@ class FakeSession implements ChatSession {
         await new Promise((r) => setTimeout(r, 5));
       }
     };
+    // Types straight away, without clicking first: the keyboard has to end up in the user's app by itself.
+    const justType = /^just type (.+)$/.exec(this.lastUser);
+    if (justType && opts.tools.some((t) => t.name === 'type_text')) {
+      if (this.phase++ === 0) return { stop: 'tools', toolCalls: [{ id: 'j1', name: 'type_text', input: { text: justType[1] } }] };
+      await say(this.results?.map((r) => (r.isError ? `Failed: ${r.text}` : r.text)).join(' ') ?? '');
+      return { stop: 'end', toolCalls: [] };
+    }
     const typeMatch = /^type (.+) at (\d+),(\d+)$/.exec(this.lastUser);
     if (typeMatch && opts.tools.some((t) => t.name === 'click')) {
       this.phase++;

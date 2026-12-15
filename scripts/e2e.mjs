@@ -156,6 +156,56 @@ $f.Controls.Add($t)
     }
   }
 
+  if (process.platform === 'win32') {
+    // The situation a user is in: a real app (Notepad) is open, they ask Hover to type,
+    // and click Allow in Hover, which leaves the keyboard in Hover's own window.
+    const notepad = spawn('notepad.exe', [], { stdio: 'ignore' });
+    const ps = (script) =>
+      new Promise((resolve) => {
+        const child = spawn('powershell.exe', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-Command', script]);
+        let out = '';
+        child.stdout.on('data', (d) => (out += d));
+        child.stderr.on('data', (d) => (out += d));
+        child.on('close', () => resolve(out.trim()));
+      });
+    // Reads what Notepad contains through Windows' accessibility interface.
+    const readNotepad = () =>
+      ps(`Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes
+$root = [System.Windows.Automation.AutomationElement]::RootElement
+$all = $root.FindAll('Children', [System.Windows.Automation.Condition]::TrueCondition)
+foreach ($w in $all) {
+  if ($w.Current.Name -notmatch 'Notepad') { continue }
+  foreach ($type in 'Document', 'Edit') {
+    $cond = New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::ControlTypeProperty, [System.Windows.Automation.ControlType]::$type)
+    $el = $w.FindFirst('Descendants', $cond)
+    if ($el) {
+      $p = $null
+      if ($el.TryGetCurrentPattern([System.Windows.Automation.TextPattern]::Pattern, [ref]$p)) { [Console]::Out.Write($p.DocumentRange.GetText(-1)); exit }
+      if ($el.TryGetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern, [ref]$p)) { [Console]::Out.Write($p.Current.Value); exit }
+    }
+  }
+}`);
+    try {
+      await new Promise((r) => setTimeout(r, 4000));
+      await page.click('[aria-label="New chat"]');
+      const text = 'Hover typed this: caf\u00e9 + (100%) {ok} ^~';
+      await send(`just type ${text}`);
+      await page.locator('.tool.pending').waitFor();
+      await page.click('.approve .btn:has-text("Allow")');
+      await lastAssistant().filter({ hasText: /Keystrokes were sent|Failed:/ }).waitFor({ timeout: 60_000 });
+      await shot('3b-notepad');
+      const reply = await lastAssistant().innerText();
+      assert.match(reply, /Keystrokes were sent to the window titled ".*Notepad/, `typing should reach Notepad, got: ${reply}`);
+      let content = '';
+      for (let i = 0; i < 10 && !content.includes(text); i++) content = await readNotepad();
+      assert.ok(content.includes(text), `Notepad should contain the typed text, it contains: ${JSON.stringify(content)}`);
+      step('typing lands in real Notepad even when Hover had the keyboard, including symbols and accents');
+    } finally {
+      notepad.kill();
+      await ps('Get-Process notepad -ErrorAction SilentlyContinue | Stop-Process -Force');
+    }
+  }
+
   await page.click('#settings-btn');
   await page.locator('[data-provider="anthropic"]').waitFor();
   assert.match(await page.locator('[data-provider="anthropic"]').innerText(), /API key/);
