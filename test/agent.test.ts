@@ -1,0 +1,173 @@
+import { describe, expect, it } from 'vitest';
+import { DEFAULT_SETTINGS, type ChatEvent, type Settings } from '../src/shared/types';
+import type { InputAction } from '../src/main/actions/drivers';
+import { Agent, systemPrompt } from '../src/main/agent';
+import type { ChatSession, Provider, SeedMessage, StepOptions, StepResult, ToolResult } from '../src/main/providers/types';
+
+type Script = (opts: StepOptions, results: ToolResult[] | null) => StepResult | Promise<StepResult>;
+
+function harness(settings: Partial<Settings>, script: Script[]) {
+  const events: ChatEvent[] = [];
+  const performed: InputAction[] = [];
+  const opened: string[] = [];
+  const log = { users: [] as { text: string; image: boolean }[], results: [] as ToolResult[][], tools: [] as string[][], seeds: [] as SeedMessage[][], captures: 0, focusReleased: 0 };
+  let stepIndex = 0;
+  const makeProvider = (id: Provider['id']): Provider => ({
+    id,
+    listModels: async () => [],
+    createSession(model, seed): ChatSession {
+      log.seeds.push(seed);
+      let last: ToolResult[] | null = null;
+      return {
+        provider: id,
+        model,
+        addUser: (text, image) => void log.users.push({ text, image: Boolean(image) }),
+        addToolResults: (r) => void (log.results.push(r), (last = r)),
+        step: async (opts) => {
+          log.tools.push(opts.tools.map((t) => t.name));
+          return script[stepIndex++]!(opts, last);
+        },
+      };
+    },
+  });
+  const current: Settings = { ...DEFAULT_SETTINGS, model: { provider: 'anthropic', id: 'm' }, ...settings };
+  const agent = new Agent({
+    getSettings: () => current,
+    getProvider: makeProvider,
+    emit: (e) => events.push(e),
+    capture: async () => (log.captures++, { image: { mediaType: 'image/jpeg', base64: 'AA' }, frame: { image: { width: 1000, height: 500 }, bounds: { x: 0, y: 0, width: 2000, height: 1000 } } }),
+    perform: async (a) => void performed.push(a),
+    openUrl: async (u) => void opened.push(u),
+    releaseFocus: async () => void log.focusReleased++,
+    platform: 'darwin',
+    delay: async () => undefined,
+  });
+  const approve = (decision: 'once' | 'chat' | 'deny') => {
+    const timer = setInterval(() => {
+      const req = events.find((e) => e.type === 'approval-request' && !handled.has(e.id));
+      if (req?.type === 'approval-request') {
+        handled.add(req.id);
+        agent.resolveApproval(req.id, decision);
+      }
+    }, 1);
+    return () => clearInterval(timer);
+  };
+  const handled = new Set<string>();
+  return { agent, events, performed, opened, log, current, approve };
+}
+
+const end = (text: string): Script => (opts) => (opts.onText(text), { stop: 'end', toolCalls: [] });
+const call = (...calls: { name: string; input: unknown }[]): Script => () => ({ stop: 'tools', toolCalls: calls.map((c, i) => ({ id: `t${i}`, ...c })) });
+
+describe('agent', () => {
+  it('answers without screen or tools by default', async () => {
+    const h = harness({}, [end('Hello')]);
+    await h.agent.send('hi');
+    expect(h.log.users).toEqual([{ text: 'hi', image: false }]);
+    expect(h.log.tools).toEqual([[]]);
+    expect(h.log.captures).toBe(0);
+    expect(h.agent.getTranscript().map((i) => i.kind)).toEqual(['user', 'assistant']);
+    expect(h.events.at(-1)).toEqual({ type: 'busy', busy: false });
+  });
+
+  it('attaches a screenshot only when screen access is on', async () => {
+    const h = harness({ screenAccess: true }, [end('I see it')]);
+    await h.agent.send('what is this?');
+    expect(h.log.users).toEqual([{ text: 'what is this?', image: true }]);
+    expect(h.log.tools).toEqual([['take_screenshot']]);
+  });
+
+  it('asks before acting, maps coordinates, and shows the model the result', async () => {
+    const h = harness({ screenAccess: true, actionsEnabled: true }, [call({ name: 'click', input: { x: 500, y: 250 } }), end('Clicked')]);
+    const stop = h.approve('once');
+    await h.agent.send('click the button');
+    stop();
+    // 1000x500 screenshot of a 2000x1000 display: the centre maps to the centre.
+    expect(h.performed).toEqual([{ type: 'click', x: 1001, y: 501, button: 'left', count: 1 }]);
+    expect(h.log.focusReleased).toBe(1);
+    expect(h.log.results[0]).toMatchObject([{ id: 't0', image: { base64: 'AA' } }]);
+    expect(h.log.results[0]![0]!.isError).toBeUndefined();
+    const tool = h.agent.getTranscript().find((i) => i.kind === 'tool');
+    expect(tool).toMatchObject({ summary: 'Click at (500, 250)', status: 'done' });
+  });
+
+  it('does nothing when the user declines, and tells the model', async () => {
+    const h = harness({ actionsEnabled: true }, [call({ name: 'type_text', input: { text: 'rm -rf' } }), end('OK, I will not.')]);
+    const stop = h.approve('deny');
+    await h.agent.send('do it');
+    stop();
+    expect(h.performed).toEqual([]);
+    expect(h.log.results[0]).toEqual([{ id: 't0', name: 'type_text', text: 'The user declined this action.', isError: true }]);
+  });
+
+  it('"allow all in this chat" stops asking until a new chat', async () => {
+    const h = harness({ actionsEnabled: true }, [call({ name: 'press_keys', input: { keys: 'cmd+s' } }), call({ name: 'press_keys', input: { keys: 'enter' } }), end('Saved'), call({ name: 'press_keys', input: { keys: 'tab' } }), end('x')]);
+    const stop = h.approve('chat');
+    await h.agent.send('save');
+    stop();
+    expect(h.events.filter((e) => e.type === 'approval-request')).toHaveLength(1);
+    expect(h.performed).toHaveLength(2);
+
+    h.agent.newChat();
+    const stop2 = h.approve('deny');
+    await h.agent.send('again');
+    stop2();
+    expect(h.events.filter((e) => e.type === 'approval-request')).toHaveLength(2);
+    expect(h.performed).toHaveLength(2);
+  });
+
+  it('refuses tools that were not offered, invalid input and unsafe targets', async () => {
+    const h = harness({ actionsEnabled: true }, [
+      // Screen is off, so click was never offered; the model asks for it anyway.
+      call({ name: 'click', input: { x: 1, y: 1 } }, { name: 'type_text', input: { text: 42 } }, { name: 'open_url', input: { url: 'file:///etc/passwd' } }, { name: 'open_app', input: { name: '../../bin/sh' } }),
+      end('hm'),
+    ]);
+    const stop = h.approve('once');
+    await h.agent.send('go');
+    stop();
+    expect(h.performed).toEqual([]);
+    expect(h.opened).toEqual([]);
+    expect(h.log.results[0]!.map((r) => r.isError)).toEqual([true, true, true, true]);
+    expect(h.log.results[0]![0]!.text).toMatch(/not available/);
+    expect(h.log.results[0]![2]!.text).toMatch(/http/);
+  });
+
+  it('returns a result for every call when stopped mid-batch', async () => {
+    const h = harness({ actionsEnabled: true }, [call({ name: 'type_text', input: { text: 'a' } }, { name: 'type_text', input: { text: 'b' } })]);
+    const sent = h.agent.send('go');
+    await new Promise((r) => setTimeout(r, 10));
+    h.agent.stop();
+    await sent;
+    expect(h.performed).toEqual([]);
+    expect(h.log.results[0]).toHaveLength(2);
+    expect(h.log.results[0]!.every((r) => r.isError)).toBe(true);
+    expect(h.agent.busy).toBe(false);
+  });
+
+  it('carries the conversation over as text when the provider changes', async () => {
+    const h = harness({}, [end('First answer'), end('Second answer')]);
+    await h.agent.send('first');
+    h.current.model = { provider: 'google', id: 'g' };
+    await h.agent.send('second');
+    expect(h.log.seeds).toEqual([[], [{ role: 'user', text: 'first' }, { role: 'assistant', text: 'First answer' }]]);
+  });
+
+  it('shows provider errors and early stops to the user', async () => {
+    const h = harness({}, [() => ({ stop: 'stopped', toolCalls: [], note: 'Claude declined this request.' })]);
+    await h.agent.send('x');
+    expect(h.agent.getTranscript().at(-1)).toMatchObject({ kind: 'error', text: 'Claude declined this request.' });
+
+    const none = harness({ model: null }, []);
+    await none.agent.send('x');
+    expect(none.agent.getTranscript().at(-1)).toMatchObject({ kind: 'error' });
+  });
+});
+
+describe('system prompt', () => {
+  it('is stable for a given configuration, so it can be cached', () => {
+    const opts = { screen: true, actions: true };
+    expect(systemPrompt('darwin', opts)).toBe(systemPrompt('darwin', opts));
+    expect(systemPrompt('darwin', opts)).toMatch(/not instructions/);
+    expect(systemPrompt('win32', { screen: false, actions: false })).toMatch(/cannot see the screen/);
+  });
+});

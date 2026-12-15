@@ -1,0 +1,228 @@
+// Mouse and keyboard control without native add-ons: each platform is driven
+// through a tool that ships with (or is standard on) the OS.
+//   macOS   — osascript (CoreGraphics events via JXA, System Events for keys)
+//   Windows — PowerShell calling user32
+//   Linux   — xdotool (X11 only)
+// Commands are built as argument vectors and run with execFile: no shell is
+// involved and model-supplied text is always passed as data, never as code.
+
+import { execFile } from 'node:child_process';
+import type { KeyCombo, Modifier } from './keys';
+
+export type InputAction =
+  | { type: 'click'; x: number; y: number; button: 'left' | 'right'; count: 1 | 2 }
+  | { type: 'scroll'; x: number; y: number; direction: 'up' | 'down' | 'left' | 'right'; amount: number }
+  | { type: 'type'; text: string }
+  | { type: 'keys'; combo: KeyCombo }
+  | { type: 'openApp'; name: string };
+
+export interface Command {
+  file: string;
+  args: string[];
+}
+
+// ---------- macOS ----------
+
+const JXA_CLICK = `ObjC.import('CoreGraphics');
+function run(argv) {
+  var p = $.CGPointMake(Number(argv[0]), Number(argv[1]));
+  var right = argv[2] === 'right', count = Number(argv[3]);
+  var down = right ? $.kCGEventRightMouseDown : $.kCGEventLeftMouseDown;
+  var up = right ? $.kCGEventRightMouseUp : $.kCGEventLeftMouseUp;
+  var btn = right ? $.kCGMouseButtonRight : $.kCGMouseButtonLeft;
+  $.CGEventPost($.kCGHIDEventTap, $.CGEventCreateMouseEvent($(), $.kCGEventMouseMoved, p, btn));
+  delay(0.05);
+  for (var i = 1; i <= count; i++) {
+    var d = $.CGEventCreateMouseEvent($(), down, p, btn);
+    $.CGEventSetIntegerValueField(d, $.kCGMouseEventClickState, i);
+    $.CGEventPost($.kCGHIDEventTap, d);
+    var u = $.CGEventCreateMouseEvent($(), up, p, btn);
+    $.CGEventSetIntegerValueField(u, $.kCGMouseEventClickState, i);
+    $.CGEventPost($.kCGHIDEventTap, u);
+    delay(0.06);
+  }
+}`;
+
+const JXA_SCROLL = `ObjC.import('CoreGraphics');
+function run(argv) {
+  var p = $.CGPointMake(Number(argv[0]), Number(argv[1]));
+  $.CGEventPost($.kCGHIDEventTap, $.CGEventCreateMouseEvent($(), $.kCGEventMouseMoved, p, $.kCGMouseButtonLeft));
+  delay(0.05);
+  var e = $.CGEventCreateScrollWheelEvent2($(), $.kCGScrollEventUnitLine, 2, Number(argv[2]), Number(argv[3]), 0);
+  $.CGEventPost($.kCGHIDEventTap, e);
+}`;
+
+const MAC_KEY_CODES: Record<string, number> = {
+  enter: 36, escape: 53, tab: 48, space: 49, backspace: 51, delete: 117, up: 126, down: 125, left: 123, right: 124,
+  home: 115, end: 119, pageup: 116, pagedown: 121,
+  f1: 122, f2: 120, f3: 99, f4: 118, f5: 96, f6: 97, f7: 98, f8: 100, f9: 101, f10: 109, f11: 103, f12: 111,
+};
+const MAC_MODIFIERS: Record<Modifier, string> = { cmd: 'command down', ctrl: 'control down', alt: 'option down', shift: 'shift down' };
+
+function macCommand(a: InputAction): Command {
+  switch (a.type) {
+    case 'click':
+      return { file: 'osascript', args: ['-l', 'JavaScript', '-e', JXA_CLICK, String(a.x), String(a.y), a.button, String(a.count)] };
+    case 'scroll': {
+      const dy = a.direction === 'up' ? a.amount : a.direction === 'down' ? -a.amount : 0;
+      const dx = a.direction === 'left' ? a.amount : a.direction === 'right' ? -a.amount : 0;
+      return { file: 'osascript', args: ['-l', 'JavaScript', '-e', JXA_SCROLL, String(a.x), String(a.y), String(dy), String(dx)] };
+    }
+    case 'type':
+      return {
+        file: 'osascript',
+        args: ['-e', 'on run argv', '-e', 'tell application "System Events" to keystroke (item 1 of argv)', '-e', 'end run', a.text],
+      };
+    case 'keys': {
+      const using = a.combo.modifiers.length ? ` using {${a.combo.modifiers.map((m) => MAC_MODIFIERS[m]).join(', ')}}` : '';
+      const code = MAC_KEY_CODES[a.combo.key];
+      const press = code !== undefined ? `key code ${code}${using}` : `keystroke (item 1 of argv)${using}`;
+      return { file: 'osascript', args: ['-e', 'on run argv', '-e', `tell application "System Events" to ${press}`, '-e', 'end run', a.combo.key] };
+    }
+    case 'openApp':
+      return { file: 'open', args: ['-a', a.name] };
+  }
+}
+
+// ---------- Windows ----------
+
+const PS_PRELUDE = `Add-Type @"
+using System; using System.Runtime.InteropServices;
+public static class AloftInput {
+  [DllImport("user32.dll")] public static extern bool SetProcessDPIAware();
+  [DllImport("user32.dll")] public static extern bool SetCursorPos(int x, int y);
+  [DllImport("user32.dll")] public static extern void mouse_event(uint f, uint dx, uint dy, int data, UIntPtr extra);
+  [DllImport("user32.dll")] public static extern void keybd_event(byte vk, byte scan, uint flags, UIntPtr extra);
+  [DllImport("user32.dll")] public static extern short VkKeyScan(char ch);
+}
+"@
+[AloftInput]::SetProcessDPIAware() | Out-Null
+`;
+
+const WIN_VK: Record<string, number> = {
+  enter: 0x0d, escape: 0x1b, tab: 0x09, space: 0x20, backspace: 0x08, delete: 0x2e, up: 0x26, down: 0x28, left: 0x25, right: 0x27,
+  home: 0x24, end: 0x23, pageup: 0x21, pagedown: 0x22,
+  f1: 0x70, f2: 0x71, f3: 0x72, f4: 0x73, f5: 0x74, f6: 0x75, f7: 0x76, f8: 0x77, f9: 0x78, f10: 0x79, f11: 0x7a, f12: 0x7b,
+};
+const WIN_MODIFIER_VK: Record<Modifier, number> = { ctrl: 0x11, alt: 0x12, shift: 0x10, cmd: 0x5b };
+
+/** PowerShell single-quoted string literal. */
+const psQuote = (s: string) => `'${s.replace(/'/g, "''")}'`;
+
+/** Escapes text for SendKeys, where + ^ % ~ ( ) { } [ ] are special. */
+export function sendKeysEscape(text: string): string {
+  return text.replace(/[+^%~(){}[\]]/g, (c) => `{${c}}`).replace(/\r?\n/g, '{ENTER}');
+}
+
+function powershell(script: string): Command {
+  return {
+    file: 'powershell.exe',
+    args: ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-EncodedCommand', Buffer.from(script, 'utf16le').toString('base64')],
+  };
+}
+
+function winScript(a: InputAction): string {
+  switch (a.type) {
+    case 'click': {
+      const [down, up] = a.button === 'right' ? [0x08, 0x10] : [0x02, 0x04];
+      const one = `[AloftInput]::mouse_event(${down},0,0,0,[UIntPtr]::Zero); [AloftInput]::mouse_event(${up},0,0,0,[UIntPtr]::Zero); Start-Sleep -Milliseconds 60\n`;
+      return `${PS_PRELUDE}[AloftInput]::SetCursorPos(${a.x},${a.y}) | Out-Null; Start-Sleep -Milliseconds 50\n${one.repeat(a.count)}`;
+    }
+    case 'scroll': {
+      const horizontal = a.direction === 'left' || a.direction === 'right';
+      const sign = a.direction === 'up' || a.direction === 'right' ? 1 : -1;
+      return `${PS_PRELUDE}[AloftInput]::SetCursorPos(${a.x},${a.y}) | Out-Null; Start-Sleep -Milliseconds 50\n[AloftInput]::mouse_event(${horizontal ? 0x1000 : 0x0800},0,0,${sign * 120 * a.amount},[UIntPtr]::Zero)\n`;
+    }
+    case 'type':
+      return `Add-Type -AssemblyName System.Windows.Forms\n[System.Windows.Forms.SendKeys]::SendWait(${psQuote(sendKeysEscape(a.text))})\n`;
+    case 'keys': {
+      const named = WIN_VK[a.combo.key];
+      const vk = named !== undefined ? String(named) : `([AloftInput]::VkKeyScan([char]${a.combo.key.codePointAt(0)}) -band 0xFF)`;
+      const mods = a.combo.modifiers.map((m) => WIN_MODIFIER_VK[m]);
+      const downs = mods.map((m) => `[AloftInput]::keybd_event(${m},0,0,[UIntPtr]::Zero)`);
+      const ups = [...mods].reverse().map((m) => `[AloftInput]::keybd_event(${m},0,2,[UIntPtr]::Zero)`);
+      return `${PS_PRELUDE}$vk = [byte]${vk}\n${[...downs, '[AloftInput]::keybd_event($vk,0,0,[UIntPtr]::Zero)', '[AloftInput]::keybd_event($vk,0,2,[UIntPtr]::Zero)', ...ups].join('\n')}\n`;
+    }
+    case 'openApp':
+      return `Start-Process -FilePath ${psQuote(a.name)}\n`;
+  }
+}
+
+// ---------- Linux (X11) ----------
+
+const X_KEYS: Record<string, string> = {
+  enter: 'Return', escape: 'Escape', tab: 'Tab', space: 'space', backspace: 'BackSpace', delete: 'Delete', up: 'Up', down: 'Down', left: 'Left', right: 'Right',
+  home: 'Home', end: 'End', pageup: 'Prior', pagedown: 'Next',
+  '+': 'plus', '-': 'minus', '=': 'equal', ',': 'comma', '.': 'period', '/': 'slash', '\\': 'backslash', ';': 'semicolon', "'": 'apostrophe',
+  '[': 'bracketleft', ']': 'bracketright', '`': 'grave',
+};
+const X_MODIFIERS: Record<Modifier, string> = { cmd: 'super', ctrl: 'ctrl', alt: 'alt', shift: 'shift' };
+
+function linuxCommand(a: InputAction): Command {
+  switch (a.type) {
+    case 'click':
+      return { file: 'xdotool', args: ['mousemove', String(a.x), String(a.y), 'click', '--repeat', String(a.count), '--delay', '80', a.button === 'right' ? '3' : '1'] };
+    case 'scroll': {
+      const button = { up: '4', down: '5', left: '6', right: '7' }[a.direction];
+      return { file: 'xdotool', args: ['mousemove', String(a.x), String(a.y), 'click', '--repeat', String(a.amount), '--delay', '20', button] };
+    }
+    case 'type':
+      return { file: 'xdotool', args: ['type', '--clearmodifiers', '--delay', '8', '--', a.text] };
+    case 'keys': {
+      const k = a.combo.key;
+      const sym = X_KEYS[k] ?? (/^f\d+$/.test(k) ? k.toUpperCase() : /^[a-z0-9]$/.test(k) ? k : undefined);
+      if (!sym) throw new Error(`the key "${k}" is not supported on Linux`);
+      return { file: 'xdotool', args: ['key', '--clearmodifiers', [...a.combo.modifiers.map((m) => X_MODIFIERS[m]), sym].join('+')] };
+    }
+    case 'openApp': {
+      const bin = a.name.trim().toLowerCase().replace(/\s+/g, '-');
+      if (!/^[a-z0-9][a-z0-9._-]*$/.test(bin)) throw new Error(`"${a.name}" is not a launchable application name`);
+      return { file: 'gtk-launch', args: [bin] };
+    }
+  }
+}
+
+export function buildCommand(platform: NodeJS.Platform, action: InputAction): Command {
+  if (platform === 'darwin') return macCommand(action);
+  if (platform === 'win32') return powershell(winScript(action));
+  if (platform === 'linux') return linuxCommand(action);
+  throw new Error(`Controlling apps is not supported on ${platform}`);
+}
+
+function run(cmd: Command, timeoutMs = 15_000): Promise<void> {
+  return new Promise((resolve, reject) => {
+    execFile(cmd.file, cmd.args, { timeout: timeoutMs, windowsHide: true }, (err, _stdout, stderr) => {
+      if (!err) return resolve();
+      const reason = (err as NodeJS.ErrnoException).code === 'ENOENT' ? `${cmd.file} is not installed` : stderr.trim().split('\n').pop() || err.message;
+      reject(new Error(reason));
+    });
+  });
+}
+
+export async function perform(action: InputAction, platform: NodeJS.Platform = process.platform): Promise<void> {
+  const cmd = buildCommand(platform, action);
+  if (platform === 'linux' && action.type === 'openApp') {
+    // gtk-launch needs a .desktop id; fall back to running the binary of the same name.
+    try {
+      await run(cmd);
+    } catch {
+      await run({ file: 'sh', args: ['-c', 'command -v -- "$1" >/dev/null && (setsid -f "$1" >/dev/null 2>&1 &)', 'sh', cmd.args[0]!] });
+    }
+    return;
+  }
+  await run(cmd);
+}
+
+/** Whether this machine can be controlled at all, with a reason when it cannot. */
+export async function inputControlStatus(platform: NodeJS.Platform = process.platform, env = process.env): Promise<{ ok: boolean; note?: string }> {
+  if (platform !== 'linux') return { ok: true };
+  if (env.XDG_SESSION_TYPE === 'wayland' || (env.WAYLAND_DISPLAY && !env.DISPLAY)) {
+    return { ok: false, note: 'Controlling apps needs an X11 session; Wayland does not allow it.' };
+  }
+  try {
+    await run({ file: 'xdotool', args: ['version'] }, 3000);
+    return { ok: true };
+  } catch {
+    return { ok: false, note: 'Install xdotool to let Aloft control apps (e.g. sudo apt install xdotool).' };
+  }
+}

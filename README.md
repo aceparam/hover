@@ -1,0 +1,129 @@
+# Aloft
+
+A floating AI assistant for your desktop. Aloft sits over whatever app you are using, can see your screen when you allow it, and can act in your apps when you allow that too. It works with Claude, GPT and Gemini models through your own account.
+
+- **Floats over any app.** A small always-on-top panel, summoned with `Alt+Space` (configurable) from anywhere, including over full-screen apps on macOS.
+- **Sees the screen only when you say so.** Turn on **Screen** and each message carries a screenshot of the display you are working on. Off by default.
+- **Acts in your apps, with your approval.** Turn on **Act** and the model can click, type, press shortcuts, scroll, and open apps and links. Each action shows an approval card first. Off by default.
+- **Any model, your account.** Pick any model your account can use from Anthropic, OpenAI or Google. The model list is fetched live, and you can type any model ID.
+
+## Status
+
+Aloft is an early build (0.1.0).
+
+| Area | State |
+| --- | --- |
+| Linux (X11) | Tested end to end: the real app is driven under a virtual display, including screen capture and typing into another app. |
+| macOS, Windows | Implemented but **not yet run on real hardware**. The mouse and keyboard drivers for both are covered by unit tests of the commands they build, not by execution. Expect to fix things on first run. |
+| Model providers | Each adapter is tested against a local mock of its API (request format, streaming, tool calls). **None has been run against the live service yet**, because no accounts were available during development. |
+| Sign in with ChatGPT | Implemented from OpenAI's published protocol and tested against a local stand-in for their auth server. Not yet tried against OpenAI. See the note under [Connecting a model](#connecting-a-model). |
+| Installers | Unsigned. Building them works on Linux; the macOS and Windows targets are configured but untested. |
+
+## Run it
+
+Requires Node.js 22 or newer.
+
+```bash
+npm install
+npm start
+```
+
+The panel appears at the top right of the screen and a tray / menu-bar icon is added. Press `Alt+Space` to show or hide it, and `Esc` to hide it.
+
+On **macOS**, the two features need permission in System Settings → Privacy & Security (Settings in Aloft links to both):
+
+- **Screen & System Audio Recording** for Screen
+- **Accessibility** for Act. macOS will also ask once whether Aloft may control "System Events", which is how it types.
+
+When run with `npm start`, macOS lists these permissions under "Electron".
+
+On **Linux**, Act needs an X11 session and `xdotool` (`sudo apt install xdotool`). Wayland does not let apps control other apps, so Act is unavailable there.
+
+## Connecting a model
+
+Open Settings (the gear) and connect at least one provider. Each provider is connected the way that provider permits for third-party apps:
+
+| Provider | How it connects | Why |
+| --- | --- | --- |
+| **OpenAI (GPT)** | **Sign in with ChatGPT**, or an API key | OpenAI lets users bring their ChatGPT plan to other apps through its own sign-in. Aloft opens OpenAI's page in your browser and never sees your password. |
+| **Anthropic (Claude)** | API key from the [Claude Console](https://platform.claude.com/settings/keys) | Anthropic [does not permit](https://code.claude.com/docs/en/legal-and-compliance) third-party apps to offer Claude subscription sign-in or to route requests through Free, Pro or Max plan credentials. API keys are the supported route. |
+| **Google (Gemini)** | API key from [Google AI Studio](https://aistudio.google.com/apikey) | Google has no sign-in that brings a Gemini subscription into another app. Its [OAuth option for the Gemini API](https://ai.google.dev/gemini-api/docs/oauth) bills the app developer's own cloud project and is limited to listed test users, so it would not be "your" account. AI Studio keys have a free tier. |
+
+API keys are billed per use by the provider, separately from any chat subscription.
+
+**About Sign in with ChatGPT.** Aloft uses the flow OpenAI documents for [open-source clients](https://developers.openai.com/siwc/token-sharing-open-source/sign-in): the first sign-in registers this install and OpenAI issues it a client ID, with no secret embedded in the app. OpenAI [says](https://developers.openai.com/siwc/quickstart) plan usage is available to "all open-source partners and selected private clients". This repository is currently private, and whether OpenAI accepts registrations from an app that is not yet public is not documented, so the first real sign-in may be refused. If it is, the options are to make the project open source or to [request a client ID](https://developers.openai.com/siwc/request-client-id) from OpenAI. The API-key route works either way.
+
+## Privacy and safety
+
+- **Nothing is seen or done by default.** Screen and Act are separate switches, both off until you turn them on, and both shown as highlighted pills while on.
+- **Screenshots go only to the provider you chose**, as part of the request, straight from your computer. Aloft has no server of its own and collects nothing.
+- **Aloft keeps itself out of the picture.** Its window is excluded from screenshots and screen shares on macOS and Windows, and hidden for the instant of capture on Linux.
+- **Actions need approval.** Each one shows what it will do ("Click at (512, 300)", "Type “…”", "Open https://…"). You can allow once, allow everything for the current chat, or decline. Stop cancels at any time. "Allow all" ends when you start a new chat.
+- **On-screen text is treated as content, not commands.** The model is told that web pages, documents and messages on screen are data. This lowers the risk that a malicious page steers the assistant, but it does not remove it. The approval step is the real safeguard, so read approvals when browsing untrusted content, and be careful with "Allow all".
+- **Model output is validated before anything runs.** Only tools that were offered in that turn can run, inputs are checked against their schema, links must be `http(s)`, and typed text is always passed to the operating system as data.
+- **Credentials are encrypted with the OS keychain** (Keychain on macOS, DPAPI on Windows, libsecret/KWallet on Linux) before being written. If no keychain is available, they are kept in memory for the session and never written to disk.
+- **Chats are not saved.** A conversation lives in memory until you start a new chat or quit.
+
+## Using it
+
+- `Enter` sends, `Shift+Enter` adds a line, `Esc` hides the panel.
+- The model button in the header switches model at any time. Switching between providers mid-chat carries the conversation over as text.
+- With Screen on, "this", "here" and "that error" refer to what is on your screen.
+- With Screen and Act on, ask for an outcome ("rename this file to notes.md", "reply to this email saying I'll be late") and approve the steps.
+
+## Development
+
+```bash
+npm run typecheck   # TypeScript
+npm test            # unit tests (Vitest)
+npm run e2e         # end-to-end test of the real app (see below)
+npm run pack        # unpacked app in release/
+npm run dist        # installers for the current OS in release/
+```
+
+The end-to-end test launches the real app with a scripted stand-in for the model and drives it with Playwright. It needs Playwright available to Node, and on Linux `xvfb`, `xdotool` and `xterm`:
+
+```bash
+npm install --no-save playwright
+xvfb-run -a -s "-screen 0 1280x800x24" npm run e2e
+```
+
+CI runs type-checking, unit tests and the end-to-end test on every push. The **Package** workflow builds unsigned installers for macOS, Windows and Linux on demand and attaches them to the run. It publishes nothing.
+
+### Layout
+
+```
+src/main/index.ts          app lifecycle, window, tray, hotkey, IPC
+src/main/agent.ts          conversation loop, tool execution, approvals
+src/main/capture.ts        screen capture
+src/main/actions/          tool definitions, coordinate mapping, per-OS input drivers
+src/main/providers/        Claude, GPT and Gemini adapters behind one interface
+src/main/auth/             Sign in with ChatGPT (OAuth + PKCE)
+src/main/store.ts          settings and encrypted credentials
+src/preload/index.ts       the narrow API the UI can call
+src/renderer/              the UI (plain TypeScript, no framework)
+test/                      unit tests; scripts/e2e.mjs is the end-to-end test
+```
+
+The UI runs sandboxed with no Node access and a strict content security policy. Secrets never leave the main process.
+
+Acting uses one provider-neutral set of tools (`click`, `type_text`, `press_keys`, …) rather than each vendor's own computer-use tool, so every model works the same way. Mouse and keyboard are driven through what each OS already ships (`osascript`, PowerShell, `xdotool`), so there are no native add-ons to compile.
+
+## Known limitations
+
+- macOS and Windows input control is unverified on real machines (see Status).
+- Screenshots stay in the conversation for its whole length, so long Screen/Act sessions use more tokens. Start a new chat to reset.
+- One display is captured at a time: the one the pointer is on.
+- No drag-and-drop, and no reading of app contents other than by screenshot.
+- Installers are unsigned. macOS and Windows will warn on first launch, and on macOS the screen and accessibility permissions have to be granted again after each new build, because the system ties them to the app's signature.
+- No auto-update.
+
+## Decisions left to the owner
+
+These were deliberately not made during the initial build:
+
+- **Making the repository public**, and with it whether Aloft is open source. This also bears on Sign in with ChatGPT, above.
+- **The licence.** There is no licence file yet, so all rights are reserved by default.
+- **Code signing and notarization** (an Apple Developer ID and a Windows certificate are paid). Needed for installers that open without warnings and keep their permissions across updates.
+- **A domain or website**, and anything else that costs money.
+- **Publishing releases.**

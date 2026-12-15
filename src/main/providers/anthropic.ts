@@ -1,0 +1,145 @@
+import Anthropic from '@anthropic-ai/sdk';
+import type { ModelInfo } from '../../shared/types';
+import type { ToolDef } from '../actions/tools';
+import { type ChatSession, type ImageData, type Provider, type SeedMessage, type StepOptions, type StepResult, type ToolResult, UserFacingError } from './types';
+
+import Beta = Anthropic.Beta;
+
+// Models whose safety classifiers can decline a request and that support
+// server-side fallback: on a decline the API re-runs the request on another
+// model inside the same call instead of just stopping.
+const FALLBACK_MODELS = /^claude-(fable-5-[12]|opus-5(-5)?|sonnet-5-5)$/;
+const FALLBACK_BETA = 'server-side-fallback-2026-07-01';
+const DEFAULT_MAX_TOKENS = 32_000;
+
+function imageBlock(image: ImageData): Beta.BetaImageBlockParam {
+  return { type: 'image', source: { type: 'base64', media_type: image.mediaType, data: image.base64 } };
+}
+
+function friendly(err: unknown): Error {
+  if (err instanceof Anthropic.APIUserAbortError) return err;
+  if (err instanceof Anthropic.AuthenticationError) return new UserFacingError('Anthropic rejected the API key. Check it in Settings.');
+  if (err instanceof Anthropic.PermissionDeniedError) return new UserFacingError(`Anthropic denied access: ${err.message}`);
+  if (err instanceof Anthropic.NotFoundError) return new UserFacingError('That Claude model is not available to this API key. Pick another model.');
+  if (err instanceof Anthropic.RateLimitError) return new UserFacingError('Anthropic rate limit reached. Wait a moment and try again.');
+  if (err instanceof Anthropic.APIConnectionError) return new UserFacingError('Could not reach Anthropic. Check your internet connection.');
+  if (err instanceof Anthropic.APIError) return new UserFacingError(`Anthropic error${err.status ? ` ${err.status}` : ''}: ${err.message}`);
+  return err instanceof Error ? err : new Error(String(err));
+}
+
+class AnthropicSession implements ChatSession {
+  readonly provider = 'anthropic' as const;
+  private messages: Beta.BetaMessageParam[] = [];
+
+  constructor(private client: Anthropic, public model: string, private maxTokens: () => number, seed: SeedMessage[]) {
+    for (const m of seed) this.messages.push({ role: m.role, content: m.text });
+  }
+
+  addUser(text: string, image?: ImageData): void {
+    this.messages.push({ role: 'user', content: image ? [imageBlock(image), { type: 'text', text }] : text });
+  }
+
+  addToolResults(results: ToolResult[]): void {
+    // All results for one assistant turn go back in a single user message.
+    this.messages.push({
+      role: 'user',
+      content: results.map(
+        (r): Beta.BetaToolResultBlockParam => ({
+          type: 'tool_result',
+          tool_use_id: r.id,
+          is_error: r.isError || undefined,
+          content: r.image ? [{ type: 'text', text: r.text }, imageBlock(r.image)] : r.text,
+        }),
+      ),
+    });
+  }
+
+  async step(opts: StepOptions): Promise<StepResult> {
+    const tools = opts.tools.map(
+      (t: ToolDef): Beta.BetaTool => ({
+        name: t.name,
+        description: t.description,
+        input_schema: t.parameters,
+        // Stream tool input as it is generated; inputs are validated locally before anything runs.
+        eager_input_streaming: true,
+      }),
+    );
+    const useFallback = FALLBACK_MODELS.test(this.model);
+
+    let message: Beta.BetaMessage;
+    for (let attempt = 0; ; attempt++) {
+      const stream = this.client.beta.messages.stream(
+        {
+          model: this.model,
+          max_tokens: this.maxTokens(),
+          system: opts.system,
+          messages: this.messages,
+          cache_control: { type: 'ephemeral' },
+          ...(tools.length ? { tools } : {}),
+          ...(useFallback ? { betas: [FALLBACK_BETA], fallbacks: 'default' as const } : {}),
+        },
+        { signal: opts.signal },
+      );
+      stream.on('text', (delta) => opts.onText(delta));
+      try {
+        message = await stream.finalMessage();
+        break;
+      } catch (err) {
+        // A dropped connection or an unparseable streamed tool input is not an
+        // APIError; re-issue the turn a couple of times. API errors are final.
+        if (err instanceof Anthropic.APIError || opts.signal.aborted || attempt >= 2) throw friendly(err);
+      }
+    }
+
+    // A refusal can cut a tool call off mid-input: never run that turn's tools.
+    if (message.stop_reason === 'refusal') {
+      return { toolCalls: [], stop: 'stopped', note: 'Claude declined this request.' };
+    }
+
+    const toolUses = message.content.filter((b): b is Beta.BetaToolUseBlock => b.type === 'tool_use');
+    if (message.stop_reason === 'max_tokens') {
+      // Tool input cut off at the limit can parse as a valid partial object; don't run it.
+      const kept = message.content.filter((b) => b.type !== 'tool_use');
+      if (kept.length) this.messages.push({ role: 'assistant', content: kept as Beta.BetaContentBlockParam[] });
+      return { toolCalls: [], stop: 'stopped', note: 'The reply hit the length limit and was cut off.' };
+    }
+
+    // Append the content unchanged so thinking blocks are replayed exactly.
+    this.messages.push({ role: 'assistant', content: message.content as Beta.BetaContentBlockParam[] });
+    if (toolUses.length === 0) return { toolCalls: [], stop: 'end' };
+    return { toolCalls: toolUses.map((b) => ({ id: b.id, name: b.name, input: b.input })), stop: 'tools' };
+  }
+}
+
+export class AnthropicProvider implements Provider {
+  readonly id = 'anthropic' as const;
+  private client: Anthropic;
+  private outputCaps = new Map<string, number>();
+
+  constructor(apiKey: string, baseURL?: string) {
+    this.client = new Anthropic({ apiKey, ...(baseURL ? { baseURL } : {}) });
+  }
+
+  async listModels(): Promise<ModelInfo[]> {
+    try {
+      const models: ModelInfo[] = [];
+      for await (const m of this.client.models.list({ limit: 100 })) {
+        if (typeof m.max_tokens === 'number') this.outputCaps.set(m.id, m.max_tokens);
+        models.push({ provider: 'anthropic', id: m.id, label: m.display_name || m.id });
+      }
+      return models;
+    } catch (err) {
+      throw friendly(err);
+    }
+  }
+
+  createSession(model: string, seed: SeedMessage[]): ChatSession {
+    const session: AnthropicSession = new AnthropicSession(
+      this.client,
+      model,
+      () => Math.min(DEFAULT_MAX_TOKENS, this.outputCaps.get(session.model) ?? DEFAULT_MAX_TOKENS),
+      seed,
+    );
+    return session;
+  }
+}

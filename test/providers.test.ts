@@ -1,0 +1,219 @@
+// Each provider adapter is run against a local mock of its API. These tests pin
+// down the wire format Aloft sends (auth, model, tools, images, replayed
+// history) and that streamed replies and tool calls are read correctly.
+import { afterEach, describe, expect, it } from 'vitest';
+import { availableTools } from '../src/main/actions/tools';
+import { AnthropicProvider } from '../src/main/providers/anthropic';
+import { GoogleProvider } from '../src/main/providers/google';
+import { OpenAIProvider } from '../src/main/providers/openai';
+import type { ChatSession, ImageData, StepResult } from '../src/main/providers/types';
+import { mockServer, sse, type MockServer } from './helpers';
+
+const image: ImageData = { mediaType: 'image/jpeg', base64: '/9j/AAAA' };
+const tools = availableTools({ screen: true, actions: true });
+let server: MockServer | undefined;
+afterEach(async () => {
+  await server?.close();
+  server = undefined;
+});
+
+async function run(session: ChatSession): Promise<{ text: string; result: StepResult }> {
+  let text = '';
+  const result = await session.step({ system: 'SYS', tools, signal: new AbortController().signal, onText: (d) => (text += d) });
+  return { text, result };
+}
+
+describe('Anthropic', () => {
+  const message = (content: any[], stop_reason: string) => {
+    const events = [sse('message_start', { type: 'message_start', message: { id: 'msg_1', type: 'message', role: 'assistant', model: 'm', content: [], stop_reason: null, stop_sequence: null, usage: { input_tokens: 1, output_tokens: 1 } } })];
+    content.forEach((block, index) => {
+      if (block.type === 'text') {
+        events.push(sse('content_block_start', { type: 'content_block_start', index, content_block: { type: 'text', text: '' } }));
+        events.push(sse('content_block_delta', { type: 'content_block_delta', index, delta: { type: 'text_delta', text: block.text } }));
+      } else {
+        events.push(sse('content_block_start', { type: 'content_block_start', index, content_block: { type: 'tool_use', id: block.id, name: block.name, input: {} } }));
+        events.push(sse('content_block_delta', { type: 'content_block_delta', index, delta: { type: 'input_json_delta', partial_json: JSON.stringify(block.input) } }));
+      }
+      events.push(sse('content_block_stop', { type: 'content_block_stop', index }));
+    });
+    events.push(sse('message_delta', { type: 'message_delta', delta: { stop_reason, stop_sequence: null }, usage: { output_tokens: 5 } }));
+    events.push(sse('message_stop', { type: 'message_stop' }));
+    return events;
+  };
+
+  it('streams text, runs a tool round-trip and replays history unchanged', async () => {
+    server = await mockServer((_req, n) =>
+      n === 1
+        ? { sse: message([{ type: 'text', text: 'Looking.' }, { type: 'tool_use', id: 'toolu_1', name: 'click', input: { x: 3, y: 4 } }], 'tool_use') }
+        : { sse: message([{ type: 'text', text: 'Done!' }], 'end_turn') },
+    );
+    const session = new AnthropicProvider('sk-ant-test', server.url).createSession('claude-opus-5-5', [{ role: 'user', text: 'earlier' }, { role: 'assistant', text: 'reply' }]);
+    session.addUser('click it', image);
+
+    const first = await run(session);
+    expect(first.text).toBe('Looking.');
+    expect(first.result).toEqual({ stop: 'tools', toolCalls: [{ id: 'toolu_1', name: 'click', input: { x: 3, y: 4 } }] });
+
+    const req1 = server.requests[0]!;
+    expect(req1.url).toContain('/v1/messages');
+    expect(req1.headers.authorization ?? req1.headers['x-api-key']).toContain('sk-ant-test');
+    expect(req1.headers['anthropic-beta']).toContain('server-side-fallback-2026-07-01');
+    expect(req1.body).toMatchObject({ model: 'claude-opus-5-5', system: 'SYS', stream: true, fallbacks: 'default', max_tokens: 32000 });
+    expect(req1.body.thinking).toBeUndefined();
+    expect(req1.body.tools.find((t: any) => t.name === 'click')).toMatchObject({ eager_input_streaming: true, input_schema: { type: 'object', required: ['x', 'y'] } });
+    expect(req1.body.messages).toEqual([
+      { role: 'user', content: 'earlier' },
+      { role: 'assistant', content: 'reply' },
+      { role: 'user', content: [{ type: 'image', source: { type: 'base64', media_type: 'image/jpeg', data: '/9j/AAAA' } }, { type: 'text', text: 'click it' }] },
+    ]);
+
+    session.addToolResults([{ id: 'toolu_1', name: 'click', text: 'Done.', image }]);
+    const second = await run(session);
+    expect(second.text).toBe('Done!');
+    expect(second.result.stop).toBe('end');
+
+    const messages = server.requests[1]!.body.messages;
+    expect(messages[3]).toMatchObject({ role: 'assistant', content: [{ type: 'text', text: 'Looking.' }, { type: 'tool_use', id: 'toolu_1', name: 'click', input: { x: 3, y: 4 } }] });
+    expect(messages[4]).toEqual({
+      role: 'user',
+      content: [{ type: 'tool_result', tool_use_id: 'toolu_1', content: [{ type: 'text', text: 'Done.' }, { type: 'image', source: { type: 'base64', media_type: 'image/jpeg', data: '/9j/AAAA' } }] }],
+    });
+  });
+
+  it('does not send fallbacks to models without it, and never runs tools from a refusal', async () => {
+    server = await mockServer(() => ({ sse: message([{ type: 'tool_use', id: 'toolu_9', name: 'type_text', input: { text: 'x' } }], 'refusal') }));
+    const session = new AnthropicProvider('k', server.url).createSession('claude-haiku-4-5', []);
+    session.addUser('hi');
+    const { result } = await run(session);
+    expect(result.stop).toBe('stopped');
+    expect(result.toolCalls).toEqual([]);
+    expect(server.requests[0]!.body.fallbacks).toBeUndefined();
+    expect(server.requests[0]!.headers['anthropic-beta']).toBeUndefined();
+  });
+
+  it('turns a bad key into a helpful message', async () => {
+    server = await mockServer(() => ({ status: 401, json: { type: 'error', error: { type: 'authentication_error', message: 'invalid x-api-key' } } }));
+    await expect(new AnthropicProvider('bad', server.url).listModels()).rejects.toThrow(/rejected the API key/);
+  });
+
+  it('lists models', async () => {
+    server = await mockServer(() => ({ json: { data: [{ id: 'claude-opus-5-5', display_name: 'Claude Opus 5.5', type: 'model', created_at: '2026-01-01T00:00:00Z', max_tokens: 128000 }], has_more: false, first_id: 'a', last_id: 'a' } }));
+    expect(await new AnthropicProvider('k', server.url).listModels()).toEqual([{ provider: 'anthropic', id: 'claude-opus-5-5', label: 'Claude Opus 5.5' }]);
+  });
+});
+
+describe('OpenAI', () => {
+  const response = (output: any[], status = 'completed') => {
+    const base = { id: 'resp_1', object: 'response', created_at: 1, model: 'm', status: 'in_progress', output: [], parallel_tool_calls: true, tools: [], error: null, incomplete_details: null };
+    const events = [sse('response.created', { type: 'response.created', sequence_number: 0, response: base })];
+    let seq = 1;
+    output.forEach((item, output_index) => {
+      events.push(sse('response.output_item.added', { type: 'response.output_item.added', sequence_number: seq++, output_index, item: item.type === 'message' ? { ...item, content: [] } : { ...item, arguments: '' } }));
+      if (item.type === 'message') {
+        events.push(sse('response.content_part.added', { type: 'response.content_part.added', sequence_number: seq++, output_index, item_id: item.id, content_index: 0, part: { type: 'output_text', text: '', annotations: [] } }));
+        events.push(sse('response.output_text.delta', { type: 'response.output_text.delta', sequence_number: seq++, output_index, item_id: item.id, content_index: 0, delta: item.content[0].text }));
+      }
+      events.push(sse('response.output_item.done', { type: 'response.output_item.done', sequence_number: seq++, output_index, item }));
+    });
+    events.push(sse('response.completed', { type: 'response.completed', sequence_number: seq, response: { ...base, status, output } }));
+    return events;
+  };
+  const msg = (text: string) => ({ type: 'message', id: 'msg_1', role: 'assistant', status: 'completed', content: [{ type: 'output_text', text, annotations: [] }] });
+
+  it('uses the Responses API with store:false and carries reasoning and tool calls forward', async () => {
+    const reasoning = { type: 'reasoning', id: 'rs_1', summary: [], encrypted_content: 'ENC' };
+    const call = { type: 'function_call', id: 'fc_1', call_id: 'call_1', name: 'type_text', arguments: '{"text":"hi"}', status: 'completed' };
+    server = await mockServer((_req, n) => (n === 1 ? { sse: response([reasoning, call]) } : { sse: response([msg('All done.')]) }));
+    let tokenCalls = 0;
+    const provider = new OpenAIProvider({ method: 'oauth', token: async () => `tok-${++tokenCalls}` }, server.url);
+    const session = provider.createSession('gpt-x', []);
+    session.addUser('type hi', image);
+
+    const first = await run(session);
+    expect(first.result).toEqual({ stop: 'tools', toolCalls: [{ id: 'call_1', name: 'type_text', input: { text: 'hi' } }] });
+    const req1 = server.requests[0]!;
+    expect(req1.url).toBe('/responses');
+    expect(req1.headers.authorization).toBe('Bearer tok-1');
+    expect(req1.body).toMatchObject({ model: 'gpt-x', instructions: 'SYS', store: false, stream: true, include: ['reasoning.encrypted_content'] });
+    expect(req1.body.input).toEqual([{ role: 'user', content: [{ type: 'input_text', text: 'type hi' }, { type: 'input_image', image_url: 'data:image/jpeg;base64,/9j/AAAA', detail: 'auto' }] }]);
+    expect(req1.body.tools.find((t: any) => t.name === 'type_text')).toMatchObject({ type: 'function', parameters: { required: ['text'] } });
+
+    session.addToolResults([{ id: 'call_1', name: 'type_text', text: 'Done.', image }]);
+    const second = await run(session);
+    expect(second.text).toBe('All done.');
+    expect(second.result.stop).toBe('end');
+    const req2 = server.requests[1]!;
+    // A fresh token is requested for every call so refreshed OAuth tokens are picked up.
+    expect(req2.headers.authorization).toBe('Bearer tok-2');
+    expect(req2.body.input.slice(1)).toMatchObject([
+      { type: 'reasoning', encrypted_content: 'ENC' },
+      { type: 'function_call', call_id: 'call_1' },
+      { type: 'function_call_output', call_id: 'call_1', output: [{ type: 'input_text', text: 'Done.' }, { type: 'input_image' }] },
+    ]);
+  });
+
+  it('explains plan-usage errors in plain words', async () => {
+    server = await mockServer(() => ({ status: 429, json: { error: { code: 'subscription_sharing_usage_limit_exceeded', message: 'x', type: 'x' } } }));
+    const session = new OpenAIProvider({ method: 'oauth', token: async () => 't' }, server.url).createSession('gpt-x', []);
+    session.addUser('hi');
+    await expect(run(session)).rejects.toThrow(/usage limit/);
+    expect(server.requests).toHaveLength(1); // plan usage is not retried
+  });
+
+  it('reads both model-list shapes', async () => {
+    server = await mockServer(() => ({ json: { models: [{ slug: 'gpt-a', display_name: 'GPT A', visibility: 'list' }, { slug: 'hidden', visibility: 'hide' }] } }));
+    expect(await new OpenAIProvider({ method: 'oauth', token: async () => 't' }, server.url).listModels()).toEqual([{ provider: 'openai', id: 'gpt-a', label: 'GPT A' }]);
+    await server.close();
+    server = await mockServer(() => ({ json: { data: [{ id: 'gpt-old', created: 1 }, { id: 'text-embedding-3', created: 9 }, { id: 'gpt-new', created: 5 }, { id: 'gpt-audio', created: 7 }] } }));
+    expect((await new OpenAIProvider({ method: 'apiKey', token: async () => 'k' }, server.url).listModels()).map((m) => m.id)).toEqual(['gpt-new', 'gpt-old']);
+  });
+});
+
+describe('Gemini', () => {
+  it('streams text, preserves thought signatures and pairs function responses', async () => {
+    server = await mockServer((_req, n) =>
+      n === 1
+        ? {
+            sse: [
+              sse(null, { candidates: [{ content: { role: 'model', parts: [{ text: 'On it. ' }] } }] }),
+              sse(null, { candidates: [{ content: { role: 'model', parts: [{ functionCall: { name: 'open_url', args: { url: 'https://example.com' } }, thoughtSignature: 'SIG' }] }, finishReason: 'STOP' }] }),
+            ],
+          }
+        : { sse: [sse(null, { candidates: [{ content: { role: 'model', parts: [{ text: 'Opened.' }] }, finishReason: 'STOP' }] })] },
+    );
+    const session = new GoogleProvider('AIza-test', server.url).createSession('gemini-x', []);
+    session.addUser('open example', image);
+
+    const first = await run(session);
+    expect(first.text).toBe('On it. ');
+    expect(first.result.stop).toBe('tools');
+    expect(first.result.toolCalls).toMatchObject([{ name: 'open_url', input: { url: 'https://example.com' } }]);
+
+    const req1 = server.requests[0]!;
+    expect(req1.url).toContain('models/gemini-x:streamGenerateContent');
+    expect(req1.headers['x-goog-api-key']).toBe('AIza-test');
+    expect(req1.body.systemInstruction.parts[0].text).toBe('SYS');
+    expect(req1.body.contents).toEqual([{ role: 'user', parts: [{ inlineData: { mimeType: 'image/jpeg', data: '/9j/AAAA' } }, { text: 'open example' }] }]);
+    expect(req1.body.tools[0].functionDeclarations.find((d: any) => d.name === 'open_url').parametersJsonSchema.required).toEqual(['url']);
+
+    session.addToolResults([{ id: first.result.toolCalls[0]!.id, name: 'open_url', text: 'Done.', image }]);
+    const second = await run(session);
+    expect(second.text).toBe('Opened.');
+    const contents = server.requests[1]!.body.contents;
+    expect(contents[1]).toEqual({ role: 'model', parts: [{ text: 'On it. ' }, { functionCall: { name: 'open_url', args: { url: 'https://example.com' } }, thoughtSignature: 'SIG' }] });
+    expect(contents[2]).toEqual({ role: 'user', parts: [{ functionResponse: { name: 'open_url', response: { output: 'Done.' } } }, { inlineData: { mimeType: 'image/jpeg', data: '/9j/AAAA' } }] });
+  });
+
+  it('lists only chat-capable Gemini models', async () => {
+    server = await mockServer(() => ({
+      json: {
+        models: [
+          { name: 'models/gemini-pro-x', displayName: 'Gemini Pro X', supportedGenerationMethods: ['generateContent'] },
+          { name: 'models/gemini-embedding-1', supportedGenerationMethods: ['embedContent'] },
+          { name: 'models/imagen-4', supportedGenerationMethods: ['predict'] },
+        ],
+      },
+    }));
+    expect(await new GoogleProvider('k', server.url).listModels()).toEqual([{ provider: 'google', id: 'gemini-pro-x', label: 'Gemini Pro X' }]);
+  });
+});

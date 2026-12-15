@@ -1,0 +1,144 @@
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { describe, expect, it } from 'vitest';
+import { buildCommand, inputControlStatus, sendKeysEscape } from '../src/main/actions/drivers';
+import { fitSize, toDesktopPoint } from '../src/main/actions/geometry';
+import { parseCombo } from '../src/main/actions/keys';
+import { availableTools, summarize, TOOLS, validateInput } from '../src/main/actions/tools';
+import { Store } from '../src/main/store';
+
+describe('geometry', () => {
+  it('leaves images inside the limits alone', () => {
+    expect(fitSize(1280, 800)).toEqual({ width: 1280, height: 800 });
+  });
+  it('matches the reference sizes for oversized images', () => {
+    expect(fitSize(1920, 1080)).toEqual({ width: 1456, height: 819 });
+    expect(fitSize(1075, 1520)).toEqual({ width: 924, height: 1307 });
+  });
+  it('maps screenshot pixels to desktop points on the captured display', () => {
+    const frame = { image: { width: 1456, height: 819 }, bounds: { x: 1920, y: 0, width: 2560, height: 1440 } };
+    expect(toDesktopPoint(frame, 0, 0)).toEqual({ x: 1921, y: 1 });
+    expect(toDesktopPoint(frame, 728, 410)).toEqual({ x: 1920 + 1281, y: 722 });
+    // Out-of-range coordinates are clamped onto the display rather than landing elsewhere.
+    const far = toDesktopPoint(frame, 99999, -5);
+    expect(far.x).toBeLessThan(1920 + 2560);
+    expect(far.y).toBeGreaterThanOrEqual(0);
+  });
+});
+
+describe('key combos', () => {
+  it('parses modifiers and aliases', () => {
+    expect(parseCombo('Cmd+Shift+T')).toEqual({ modifiers: ['cmd', 'shift'], key: 't' });
+    expect(parseCombo('control+return')).toEqual({ modifiers: ['ctrl'], key: 'enter' });
+    expect(parseCombo('esc')).toEqual({ modifiers: [], key: 'escape' });
+    expect(parseCombo('ctrl++')).toEqual({ modifiers: ['ctrl'], key: '+' });
+  });
+  it('rejects nonsense', () => {
+    expect(() => parseCombo('')).toThrow();
+    expect(() => parseCombo('ctrl+a+b')).toThrow();
+    expect(() => parseCombo('ctrl+banana')).toThrow();
+    expect(() => parseCombo('shift')).toThrow();
+  });
+});
+
+describe('tools', () => {
+  const tool = (name: string) => TOOLS.find((t) => t.name === name)!;
+  it('offers nothing unless the user turned features on', () => {
+    expect(availableTools({ screen: false, actions: false })).toEqual([]);
+    expect(availableTools({ screen: true, actions: false }).map((t) => t.name)).toEqual(['take_screenshot']);
+  });
+  it('withholds coordinate tools when the model cannot see the screen', () => {
+    const names = availableTools({ screen: false, actions: true }).map((t) => t.name);
+    expect(names).not.toContain('click');
+    expect(names).not.toContain('scroll');
+    expect(names).toContain('type_text');
+  });
+  it('validates model input', () => {
+    expect(validateInput(tool('click'), { x: 10, y: 20 })).toBeNull();
+    expect(validateInput(tool('click'), { x: 10 })).toMatch(/missing/);
+    expect(validateInput(tool('click'), { x: 10.5, y: 2 })).toMatch(/integer/);
+    expect(validateInput(tool('click'), { x: 1, y: 2, button: 'middle' })).toMatch(/one of/);
+    expect(validateInput(tool('click'), { x: 1, y: 2, extra: true })).toMatch(/unknown/);
+    expect(validateInput(tool('type_text'), { text: 5 })).toMatch(/string/);
+    expect(validateInput(tool('type_text'), undefined)).toMatch(/object/);
+  });
+  it('summarizes calls for the approval card', () => {
+    expect(summarize('click', { x: 1, y: 2, count: 2 })).toBe('Double-click at (1, 2)');
+    expect(summarize('type_text', { text: 'x'.repeat(200) }).length).toBeLessThan(100);
+  });
+});
+
+describe('input drivers', () => {
+  it('passes text as data, never as script', () => {
+    const hostile = '"; do shell script "rm -rf ~" --';
+    const mac = buildCommand('darwin', { type: 'type', text: hostile });
+    expect(mac.file).toBe('osascript');
+    expect(mac.args.at(-1)).toBe(hostile);
+    expect(mac.args.slice(0, -1).join(' ')).not.toContain('rm -rf');
+
+    const linux = buildCommand('linux', { type: 'type', text: '--version; reboot' });
+    expect(linux.args.slice(-2)).toEqual(['--', '--version; reboot']);
+  });
+  it('quotes text for PowerShell and SendKeys', () => {
+    expect(sendKeysEscape('a+b (c) {d}\n')).toBe('a{+}b {(}c{)} {{}d{}}{ENTER}');
+    const win = buildCommand('win32', { type: 'type', text: "it's" });
+    const script = Buffer.from(win.args.at(-1)!, 'base64').toString('utf16le');
+    expect(script).toContain("SendWait('it''s')");
+  });
+  it('builds clicks, scrolls and key presses per platform', () => {
+    expect(buildCommand('linux', { type: 'click', x: 5, y: 6, button: 'right', count: 2 }).args).toEqual(['mousemove', '5', '6', 'click', '--repeat', '2', '--delay', '80', '3']);
+    expect(buildCommand('linux', { type: 'keys', combo: parseCombo('cmd+shift+pagedown') }).args.at(-1)).toBe('super+shift+Next');
+    const mac = buildCommand('darwin', { type: 'keys', combo: parseCombo('cmd+enter') });
+    expect(mac.args.join(' ')).toContain('key code 36 using {command down}');
+    const macScroll = buildCommand('darwin', { type: 'scroll', x: 1, y: 2, direction: 'down', amount: 3 });
+    expect(macScroll.args.slice(-4)).toEqual(['1', '2', '-3', '0']);
+    const win = Buffer.from(buildCommand('win32', { type: 'click', x: 7, y: 8, button: 'left', count: 1 }).args.at(-1)!, 'base64').toString('utf16le');
+    expect(win).toContain('SetCursorPos(7,8)');
+  });
+  it('refuses app names that are not plain names on Linux', () => {
+    expect(() => buildCommand('linux', { type: 'openApp', name: 'x; rm -rf ~' })).toThrow();
+  });
+  it('reports Wayland as unsupported', async () => {
+    expect((await inputControlStatus('linux', { XDG_SESSION_TYPE: 'wayland' })).ok).toBe(false);
+    expect((await inputControlStatus('darwin', {})).ok).toBe(true);
+  });
+});
+
+describe('store', () => {
+  const box = { available: async () => true, encrypt: async (s: string) => Buffer.from(s).reverse(), decrypt: async (b: Buffer) => Buffer.from(b).reverse().toString() };
+  it('persists settings and keeps credentials out of plain text', async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'aloft-store-'));
+    const store = await Store.open(dir, box);
+    store.updateSettings({ screenAccess: true, bogus: 1 } as never);
+    await store.setApiKey('anthropic', 'sk-ant-secret-value');
+    await store.setOpenAIOAuth({ clientId: 'oaiapp_1', hostId: 'h', refreshToken: 'rt-secret' });
+
+    for (const file of fs.readdirSync(dir)) {
+      const raw = fs.readFileSync(path.join(dir, file), 'utf8');
+      expect(raw).not.toContain('sk-ant-secret-value');
+      expect(raw).not.toContain('rt-secret');
+    }
+    if (process.platform !== 'win32') expect(fs.statSync(path.join(dir, 'credentials.bin')).mode & 0o777).toBe(0o600);
+
+    const again = await Store.open(dir, box);
+    expect(again.getSettings().screenAccess).toBe(true);
+    expect(again.getSettings()).not.toHaveProperty('bogus');
+    expect(again.getApiKey('anthropic')).toBe('sk-ant-secret-value');
+    expect(again.getOpenAIOAuth()?.refreshToken).toBe('rt-secret');
+    await again.setApiKey('anthropic', undefined);
+    expect((await Store.open(dir, box)).getApiKey('anthropic')).toBeUndefined();
+  });
+  it('never writes credentials when there is no keychain', async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'aloft-store-'));
+    const store = await Store.open(dir, { ...box, available: async () => false });
+    await store.setApiKey('google', 'AIza-secret');
+    expect(store.getApiKey('google')).toBe('AIza-secret');
+    expect(fs.existsSync(path.join(dir, 'credentials.bin'))).toBe(false);
+  });
+  it('defaults to seeing and doing nothing', async () => {
+    const s = (await Store.open(fs.mkdtempSync(path.join(os.tmpdir(), 'aloft-store-')), box)).getSettings();
+    expect(s.screenAccess).toBe(false);
+    expect(s.actionsEnabled).toBe(false);
+  });
+});

@@ -1,0 +1,104 @@
+// Types shared between the main process, the preload bridge and the renderer.
+
+export type ProviderId = 'anthropic' | 'openai' | 'google';
+
+export const PROVIDERS: Record<ProviderId, { name: string; modelsName: string; keyUrl: string }> = {
+  anthropic: { name: 'Anthropic', modelsName: 'Claude', keyUrl: 'https://platform.claude.com/settings/keys' },
+  openai: { name: 'OpenAI', modelsName: 'GPT', keyUrl: 'https://platform.openai.com/api-keys' },
+  google: { name: 'Google', modelsName: 'Gemini', keyUrl: 'https://aistudio.google.com/apikey' },
+};
+
+export interface ModelInfo {
+  provider: ProviderId;
+  id: string;
+  label: string;
+}
+
+/** How a provider is currently connected. Secrets never leave the main process. */
+export interface ConnectionStatus {
+  provider: ProviderId;
+  /** 'oauth' = official sign-in (OpenAI only), 'apiKey' = the user's own API key. */
+  method: 'oauth' | 'apiKey' | null;
+  /** Account email for OAuth, or a masked key hint like "sk-…abcd". */
+  label?: string;
+}
+
+export interface Settings {
+  model: { provider: ProviderId; id: string } | null;
+  /** Attach a screenshot to each message and let the model look again. Off by default. */
+  screenAccess: boolean;
+  /** Offer the model tools that control mouse, keyboard and apps. Off by default. */
+  actionsEnabled: boolean;
+  hotkey: string;
+  launchAtLogin: boolean;
+}
+
+export const DEFAULT_SETTINGS: Settings = {
+  model: null,
+  screenAccess: false,
+  actionsEnabled: false,
+  hotkey: 'Alt+Space',
+  launchAtLogin: false,
+};
+
+export type TranscriptItem =
+  | { kind: 'user'; id: string; text: string; screenshot?: boolean }
+  | { kind: 'assistant'; id: string; text: string }
+  | { kind: 'tool'; id: string; name: string; summary: string; status: 'pending' | 'running' | 'done' | 'denied' | 'error'; detail?: string }
+  | { kind: 'error'; id: string; text: string };
+
+export type ApprovalDecision = 'once' | 'chat' | 'deny';
+
+/** Events streamed from main to the renderer while a turn runs. */
+export type ChatEvent =
+  | { type: 'item'; item: TranscriptItem }
+  | { type: 'text-delta'; id: string; delta: string }
+  | { type: 'tool-update'; id: string; status: Extract<TranscriptItem, { kind: 'tool' }>['status']; detail?: string }
+  | { type: 'approval-request'; id: string; summary: string }
+  | { type: 'busy'; busy: boolean }
+  | { type: 'reset' };
+
+export interface PermissionStatus {
+  platform: NodeJS.Platform;
+  /** macOS Screen Recording permission; 'granted' elsewhere. */
+  screen: string;
+  /** macOS Accessibility permission; true elsewhere. */
+  accessibility: boolean;
+  /** Linux only: false when input control is unavailable (Wayland or xdotool missing). */
+  inputControl: boolean;
+  inputControlNote?: string;
+}
+
+export interface AppState {
+  settings: Settings;
+  connections: ConnectionStatus[];
+  transcript: TranscriptItem[];
+  busy: boolean;
+  version: string;
+  /** False when another app already owns the configured hotkey. */
+  hotkeyRegistered: boolean;
+  /** False when the OS has no keychain: credentials then last only until Aloft quits. */
+  credentialsPersistent: boolean;
+}
+
+/** The API exposed to the renderer as `window.aloft`. */
+export interface AloftApi {
+  getState(): Promise<AppState>;
+  updateSettings(patch: Partial<Settings>): Promise<Settings>;
+  listModels(provider: ProviderId): Promise<{ models: ModelInfo[]; error?: string }>;
+  setApiKey(provider: ProviderId, key: string): Promise<{ ok: boolean; error?: string; connections: ConnectionStatus[] }>;
+  signInOpenAI(): Promise<{ ok: boolean; error?: string; connections: ConnectionStatus[] }>;
+  cancelSignIn(): Promise<void>;
+  disconnect(provider: ProviderId): Promise<{ connections: ConnectionStatus[]; note?: string }>;
+  send(text: string): Promise<void>;
+  stop(): Promise<void>;
+  newChat(): Promise<void>;
+  resolveApproval(id: string, decision: ApprovalDecision): Promise<void>;
+  getPermissions(): Promise<PermissionStatus>;
+  requestPermission(kind: 'screen' | 'accessibility'): Promise<PermissionStatus>;
+  openExternal(url: string): Promise<void>;
+  hide(): Promise<void>;
+  quit(): Promise<void>;
+  onChatEvent(cb: (e: ChatEvent) => void): () => void;
+  onShown(cb: () => void): () => void;
+}

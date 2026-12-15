@@ -1,0 +1,680 @@
+import DOMPurify from 'dompurify';
+import { marked } from 'marked';
+import { PROVIDERS, type AloftApi, type AppState, type ChatEvent, type ConnectionStatus, type ModelInfo, type PermissionStatus, type ProviderId, type TranscriptItem } from '../shared/types';
+
+declare global {
+  interface Window {
+    aloft: AloftApi;
+  }
+}
+const api = window.aloft;
+
+// ---------- tiny DOM helper ----------
+
+type Child = Node | string | null | undefined | false;
+type Props = Record<string, string | boolean | ((e: Event) => void) | undefined>;
+
+function h<K extends keyof HTMLElementTagNameMap>(tag: K, props: Props = {}, ...children: Child[]): HTMLElementTagNameMap[K] {
+  const el = document.createElement(tag);
+  for (const [key, value] of Object.entries(props)) {
+    if (value === undefined || value === false) continue;
+    if (typeof value === 'function') el.addEventListener(key.replace(/^on/, '').toLowerCase(), value);
+    else if (key === 'class') el.className = String(value);
+    else if (value === true) el.setAttribute(key, '');
+    else el.setAttribute(key, value);
+  }
+  for (const child of children) if (child) el.append(child);
+  return el;
+}
+
+/** Static, app-authored SVG icons. */
+function icon(name: keyof typeof ICONS): SVGElement {
+  const tpl = document.createElement('template');
+  tpl.innerHTML = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">${ICONS[name]}</svg>`;
+  return tpl.content.firstChild as SVGElement;
+}
+const ICONS = {
+  plus: '<path d="M12 5v14M5 12h14"/>',
+  gear: '<circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/>',
+  close: '<path d="M18 6 6 18M6 6l12 12"/>',
+  back: '<path d="M15 18l-6-6 6-6"/>',
+  chevron: '<path d="M6 9l6 6 6-6"/>',
+  eye: '<path d="M2 12s3.6-7 10-7 10 7 10 7-3.6 7-10 7-10-7-10-7z"/><circle cx="12" cy="12" r="3"/>',
+  pointer: '<path d="M5 3l14 8-6 2-2 6z"/>',
+  send: '<path d="M12 19V5M5 12l7-7 7 7"/>',
+  stop: '<rect x="7" y="7" width="10" height="10" rx="1.5" fill="currentColor"/>',
+};
+
+// ---------- state ----------
+
+let state: AppState;
+let view: 'chat' | 'settings' = 'chat';
+let menuOpen = false;
+let menuFilter = '';
+const modelCache = new Map<ProviderId, { models: ModelInfo[]; error?: string }>();
+const modelLoading = new Set<ProviderId>();
+let permissions: PermissionStatus | null = null;
+const cardMessages = new Map<string, { text: string; ok: boolean }>();
+let signingIn = false;
+let draft = '';
+
+const connected = (): ConnectionStatus[] => state.connections.filter((c) => c.method !== null);
+
+function modelLabel(): string {
+  const m = state.settings.model;
+  if (!m) return 'Choose a model';
+  return modelCache.get(m.provider)?.models.find((x) => x.id === m.id)?.label ?? m.id;
+}
+
+// ---------- markdown ----------
+
+marked.setOptions({ gfm: true, breaks: true });
+DOMPurify.addHook('afterSanitizeAttributes', (node) => {
+  if (node instanceof HTMLAnchorElement) {
+    node.setAttribute('target', '_blank');
+    node.setAttribute('rel', 'noreferrer noopener');
+  }
+});
+function renderMarkdown(el: HTMLElement, text: string): void {
+  el.innerHTML = DOMPurify.sanitize(marked.parse(text, { async: false }), { FORBID_TAGS: ['img', 'style', 'form', 'input', 'button'], FORBID_ATTR: ['style'] });
+}
+
+// ---------- rendering ----------
+
+const root = document.getElementById('app')!;
+let chatEl: HTMLElement | null = null;
+let inputEl: HTMLTextAreaElement | null = null;
+
+function render(): void {
+  const focusInput = document.activeElement === inputEl;
+  const parts = [renderHeader(), view === 'settings' ? renderSettings() : renderChat(), view === 'chat' ? renderComposer() : null, menuOpen ? renderMenu() : null];
+  root.replaceChildren(...parts.filter((p): p is HTMLElement => p !== null));
+  if (view === 'chat' && focusInput) inputEl?.focus();
+  scrollToEnd(true);
+}
+
+function renderHeader(): HTMLElement {
+  if (view === 'settings') {
+    return h(
+      'header',
+      {},
+      h('button', { class: 'icon-btn', title: 'Back', 'aria-label': 'Back', onClick: () => ((view = 'chat'), render(), inputEl?.focus()) }, icon('back')),
+      h('div', { class: 'brand' }, 'Settings'),
+      h('div', { class: 'spacer' }),
+      h('button', { class: 'icon-btn', title: 'Hide (Esc)', 'aria-label': 'Hide', onClick: () => api.hide() }, icon('close')),
+    );
+  }
+  return h(
+    'header',
+    {},
+    h('div', { class: 'brand' }, h('span', { class: 'brand-dot' }), 'Aloft'),
+    h(
+      'button',
+      {
+        class: 'model-btn',
+        id: 'model-btn',
+        title: 'Choose model',
+        onClick: () => (connected().length ? toggleMenu() : openSettings()),
+      },
+      h('span', {}, modelLabel()),
+      icon('chevron'),
+    ),
+    h('div', { class: 'spacer' }),
+    h('button', { class: 'icon-btn', title: 'New chat', 'aria-label': 'New chat', onClick: () => api.newChat() }, icon('plus')),
+    h('button', { class: 'icon-btn', id: 'settings-btn', title: 'Settings', 'aria-label': 'Settings', onClick: openSettings }, icon('gear')),
+    h('button', { class: 'icon-btn', title: 'Hide (Esc)', 'aria-label': 'Hide', onClick: () => api.hide() }, icon('close')),
+  );
+}
+
+function renderChat(): HTMLElement {
+  chatEl = h('main', { id: 'chat' });
+  if (state.transcript.length === 0) {
+    const none = connected().length === 0;
+    chatEl.append(
+      h(
+        'div',
+        { class: 'empty' },
+        h('h2', {}, none ? 'Welcome to Aloft' : 'What can I help with?'),
+        h('p', {}, none ? 'Connect Claude, GPT or Gemini with your own account to get started.' : 'Ask anything. Turn on Screen to let Aloft see what you are looking at, and Act to let it work in your apps.'),
+        none ? h('button', { class: 'btn primary', onClick: openSettings }, 'Connect a model') : h('p', {}, 'Press ', h('kbd', {}, state.settings.hotkey.replace(/\+/g, ' + ')), ' anywhere to show or hide Aloft.'),
+      ),
+    );
+  } else {
+    for (const item of state.transcript) chatEl.append(renderItem(item));
+    if (state.busy) chatEl.append(thinkingRow());
+  }
+  return chatEl;
+}
+
+function thinkingRow(): HTMLElement {
+  return h('div', { class: 'thinking', id: 'thinking' }, h('span', { class: 'spinner' }), 'Working…');
+}
+
+const STATUS_TEXT: Record<Extract<TranscriptItem, { kind: 'tool' }>['status'], string> = {
+  pending: 'Needs approval',
+  running: 'Running…',
+  done: 'Done',
+  denied: 'Declined',
+  error: 'Failed',
+};
+
+function renderItem(item: TranscriptItem): HTMLElement {
+  switch (item.kind) {
+    case 'user':
+      return h('div', { class: 'msg user', 'data-id': item.id }, item.text, item.screenshot ? h('span', { class: 'seen' }, 'with a screenshot of your screen') : null);
+    case 'assistant': {
+      const el = h('div', { class: 'msg assistant', 'data-id': item.id });
+      renderMarkdown(el, item.text);
+      return el;
+    }
+    case 'error':
+      return h('div', { class: 'msg error', 'data-id': item.id }, item.text);
+    case 'tool': {
+      const approve = (decision: 'once' | 'chat' | 'deny') => () => api.resolveApproval(item.id, decision);
+      return h(
+        'div',
+        { class: `tool ${item.status}`, 'data-id': item.id },
+        h('div', { class: 'tool-row' }, item.status === 'running' ? h('span', { class: 'spinner' }) : null, h('span', { class: 'summary', title: item.summary }, item.summary), h('span', { class: 'status' }, STATUS_TEXT[item.status])),
+        item.detail ? h('div', { class: 'detail' }, item.detail) : null,
+        item.status === 'pending'
+          ? h(
+              'div',
+              { class: 'approve' },
+              h('button', { class: 'btn primary', onClick: approve('once') }, 'Allow'),
+              h('button', { class: 'btn', onClick: approve('chat') }, 'Allow all in this chat'),
+              h('button', { class: 'btn', onClick: approve('deny') }, 'Decline'),
+            )
+          : null,
+      );
+    }
+  }
+}
+
+function replaceItem(item: TranscriptItem): void {
+  const old = chatEl?.querySelector(`[data-id="${item.id}"]`);
+  if (old) old.replaceWith(renderItem(item));
+}
+
+function scrollToEnd(force = false): void {
+  if (!chatEl) return;
+  const near = chatEl.scrollHeight - chatEl.scrollTop - chatEl.clientHeight < 120;
+  if (force || near) chatEl.scrollTop = chatEl.scrollHeight;
+}
+
+function renderComposer(): HTMLElement {
+  const s = state.settings;
+  inputEl = h('textarea', {
+    id: 'input',
+    rows: '1',
+    placeholder: state.settings.model ? 'Ask Aloft…' : 'Connect a model to start',
+    onInput: () => {
+      draft = inputEl!.value;
+      autosize();
+      sendBtn.disabled = !state.busy && !draft.trim();
+    },
+    onKeydown: (e) => {
+      const ke = e as KeyboardEvent;
+      if (ke.key === 'Enter' && !ke.shiftKey && !ke.isComposing) {
+        ke.preventDefault();
+        submit();
+      }
+    },
+  });
+  inputEl.value = draft;
+  const sendBtn = h('button', { class: `send${state.busy ? ' stop' : ''}`, id: 'send', title: state.busy ? 'Stop' : 'Send', 'aria-label': state.busy ? 'Stop' : 'Send', onClick: () => (state.busy ? api.stop() : submit()) }, icon(state.busy ? 'stop' : 'send'));
+  sendBtn.disabled = !state.busy && !draft.trim();
+  const toggle = (id: string, label: string, title: string, on: boolean, ic: keyof typeof ICONS, onClick: () => void) =>
+    h('button', { class: 'toggle', id, title, 'aria-pressed': String(on), onClick }, icon(ic), label);
+  queueMicrotask(autosize);
+  return h(
+    'footer',
+    {},
+    h(
+      'div',
+      { class: 'composer' },
+      inputEl,
+      h(
+        'div',
+        { class: 'composer-row' },
+        toggle('toggle-screen', 'Screen', s.screenAccess ? 'Aloft sees your screen with each message. Click to turn off.' : 'Let Aloft see your screen with each message', s.screenAccess, 'eye', () => setSetting({ screenAccess: !s.screenAccess })),
+        toggle('toggle-act', 'Act', s.actionsEnabled ? 'Aloft can click and type in your apps, asking first. Click to turn off.' : 'Let Aloft click and type in your apps (it asks first)', s.actionsEnabled, 'pointer', () => setSetting({ actionsEnabled: !s.actionsEnabled })),
+        h('div', { class: 'spacer' }),
+        sendBtn,
+      ),
+    ),
+  );
+}
+
+function autosize(): void {
+  if (!inputEl) return;
+  inputEl.style.height = 'auto';
+  inputEl.style.height = `${Math.min(inputEl.scrollHeight, 140)}px`;
+}
+
+async function setSetting(patch: Partial<AppState['settings']>): Promise<void> {
+  state.settings = await api.updateSettings(patch);
+  render();
+  if (view === 'chat') inputEl?.focus();
+}
+
+function submit(): void {
+  const text = draft.trim();
+  if (!text || state.busy) return;
+  if (!state.settings.model) {
+    if (connected().length) toggleMenu();
+    else openSettings();
+    return;
+  }
+  draft = '';
+  if (inputEl) inputEl.value = '';
+  autosize();
+  void api.send(text);
+}
+
+// ---------- model menu ----------
+
+function toggleMenu(): void {
+  menuOpen = !menuOpen;
+  menuFilter = '';
+  if (menuOpen) for (const c of connected()) void loadModels(c.provider);
+  render();
+  if (menuOpen) document.querySelector<HTMLInputElement>('#model-filter')?.focus();
+}
+
+async function loadModels(provider: ProviderId, force = false): Promise<void> {
+  if (modelLoading.has(provider) || (!force && modelCache.has(provider) && !modelCache.get(provider)!.error)) return;
+  modelLoading.add(provider);
+  const result = await api.listModels(provider);
+  modelLoading.delete(provider);
+  modelCache.set(provider, result);
+  if (menuOpen) refreshMenuList();
+  else render();
+}
+
+async function chooseModel(provider: ProviderId, id: string): Promise<void> {
+  menuOpen = false;
+  await setSetting({ model: { provider, id } });
+}
+
+function menuList(): HTMLElement {
+  const list = h('div', { class: 'menu-list', id: 'model-list' });
+  const q = menuFilter.trim().toLowerCase();
+  for (const c of connected()) {
+    const meta = PROVIDERS[c.provider];
+    list.append(h('div', { class: 'menu-group' }, `${meta.modelsName} · ${c.method === 'oauth' ? 'ChatGPT plan' : 'API key'}`));
+    const cached = modelCache.get(c.provider);
+    if (!cached) {
+      list.append(h('div', { class: 'menu-note' }, 'Loading models…'));
+      continue;
+    }
+    if (cached.error) list.append(h('div', { class: 'menu-note err' }, cached.error, ' ', h('button', { class: 'link', onClick: () => (modelCache.delete(c.provider), refreshMenuList(), void loadModels(c.provider, true)) }, 'Retry')));
+    const matches = cached.models.filter((m) => !q || m.id.toLowerCase().includes(q) || m.label.toLowerCase().includes(q));
+    for (const m of matches) {
+      const current = state.settings.model?.provider === m.provider && state.settings.model.id === m.id;
+      list.append(h('button', { class: `menu-item${current ? ' current' : ''}`, 'data-model': m.id, onClick: () => chooseModel(m.provider, m.id) }, h('span', {}, m.label), m.label !== m.id ? h('small', {}, m.id) : null));
+    }
+    // Any model ID works, including ones released after this list was built.
+    if (q && !cached.models.some((m) => m.id.toLowerCase() === q)) {
+      list.append(h('button', { class: 'menu-item', onClick: () => chooseModel(c.provider, menuFilter.trim()) }, h('span', {}, `Use “${menuFilter.trim()}”`), h('small', {}, 'custom model ID')));
+    }
+  }
+  return list;
+}
+
+function refreshMenuList(): void {
+  document.getElementById('model-list')?.replaceWith(menuList());
+}
+
+function renderMenu(): HTMLElement {
+  return h(
+    'div',
+    { class: 'menu', id: 'model-menu' },
+    h('input', {
+      id: 'model-filter',
+      type: 'text',
+      placeholder: 'Search or enter a model ID',
+      spellcheck: 'false',
+      onInput: (e) => {
+        menuFilter = (e.target as HTMLInputElement).value;
+        refreshMenuList();
+      },
+    }),
+    menuList(),
+  );
+}
+
+// ---------- settings ----------
+
+function openSettings(): void {
+  view = 'settings';
+  menuOpen = false;
+  render();
+  void api.getPermissions().then((p) => {
+    permissions = p;
+    if (view === 'settings') render();
+  });
+}
+
+/** After connecting, select a sensible model if none is chosen yet. */
+async function afterConnect(provider: ProviderId, connections: ConnectionStatus[]): Promise<void> {
+  state.connections = connections;
+  modelCache.delete(provider);
+  await loadModels(provider, true);
+  if (!state.settings.model) {
+    const models = modelCache.get(provider)?.models ?? [];
+    const pick = (provider === 'anthropic' && models.find((m) => m.id === 'claude-opus-5-5')) || models[0];
+    if (pick) state.settings = await api.updateSettings({ model: { provider, id: pick.id } });
+  }
+  render();
+}
+
+function keyRow(provider: ProviderId, placeholder: string): HTMLElement {
+  const input = h('input', { type: 'password', placeholder, autocomplete: 'off', spellcheck: 'false', 'data-key': provider });
+  const save = h('button', { class: 'btn', 'data-save': provider }, 'Save');
+  const go = async () => {
+    if (!input.value.trim()) return;
+    save.disabled = true;
+    save.textContent = 'Checking…';
+    const res = await api.setApiKey(provider, input.value);
+    cardMessages.set(provider, res.ok ? { text: 'Connected.', ok: true } : { text: res.error ?? 'Could not save that key.', ok: false });
+    if (res.ok) await afterConnect(provider, res.connections);
+    else render();
+  };
+  save.addEventListener('click', go);
+  input.addEventListener('keydown', (e) => e.key === 'Enter' && go());
+  return h('div', { class: 'row' }, input, save);
+}
+
+function providerCard(provider: ProviderId): HTMLElement {
+  const meta = PROVIDERS[provider];
+  const conn = state.connections.find((c) => c.provider === provider)!;
+  const message = cardMessages.get(provider);
+  const card = h(
+    'div',
+    { class: 'card', 'data-provider': provider },
+    h(
+      'div',
+      { class: 'card-head' },
+      h('strong', {}, `${meta.modelsName} `, h('span', { class: 'menu-note' }, `by ${meta.name}`)),
+      conn.method ? h('span', { class: 'badge' }, conn.method === 'oauth' ? `Signed in · ${conn.label}` : `API key · ${conn.label}`) : h('span', { class: 'badge off' }, 'Not connected'),
+    ),
+  );
+  const keyLink = h('button', { class: 'link', onClick: () => api.openExternal(meta.keyUrl) }, 'Get a key');
+
+  if (conn.method) {
+    card.append(
+      h(
+        'div',
+        { class: 'row' },
+        h(
+          'button',
+          {
+            class: 'btn danger',
+            onClick: async () => {
+              const res = await api.disconnect(provider);
+              state.connections = res.connections;
+              state.settings = (await api.getState()).settings;
+              modelCache.delete(provider);
+              if (res.note) cardMessages.set(provider, { text: res.note, ok: false });
+              else cardMessages.delete(provider);
+              render();
+            },
+          },
+          conn.method === 'oauth' ? 'Sign out' : 'Remove key',
+        ),
+      ),
+    );
+  } else if (provider === 'openai') {
+    card.append(
+      h('p', {}, 'Use your ChatGPT plan through OpenAI’s own sign-in. It opens in your browser; Aloft never sees your password.'),
+      h(
+        'div',
+        { class: 'row' },
+        signingIn
+          ? h('button', { class: 'btn', onClick: () => api.cancelSignIn() }, 'Waiting for browser… Cancel')
+          : h(
+              'button',
+              {
+                class: 'btn primary',
+                id: 'signin-openai',
+                onClick: async () => {
+                  signingIn = true;
+                  cardMessages.delete(provider);
+                  render();
+                  const res = await api.signInOpenAI();
+                  signingIn = false;
+                  if (res.ok) {
+                    cardMessages.set(provider, { text: 'Signed in.', ok: true });
+                    await afterConnect(provider, res.connections);
+                  } else {
+                    if (res.error) cardMessages.set(provider, { text: res.error, ok: false });
+                    render();
+                  }
+                },
+              },
+              'Sign in with ChatGPT',
+            ),
+      ),
+      h('div', { class: 'or' }, 'or use an API key (billed per use) · ', keyLink),
+      keyRow(provider, 'sk-…'),
+    );
+  } else if (provider === 'anthropic') {
+    card.append(h('p', {}, 'Anthropic does not allow Claude subscription sign-in inside other apps, so Claude connects with an API key from the Claude Console (billed per use). ', keyLink), keyRow(provider, 'sk-ant-…'));
+  } else {
+    card.append(h('p', {}, 'Gemini connects with an API key from Google AI Studio, which includes a free tier. Google offers no sign-in that brings a Gemini subscription into other apps. ', keyLink), keyRow(provider, 'AIza…'));
+  }
+  if (message) card.append(h('div', { class: `msg-line ${message.ok ? 'ok' : 'err'}` }, message.text));
+  return card;
+}
+
+function permissionCards(): HTMLElement[] {
+  const p = permissions;
+  if (!p) return [h('div', { class: 'card' }, h('p', {}, 'Checking…'))];
+  const cards: HTMLElement[] = [];
+  const request = (kind: 'screen' | 'accessibility') => async () => {
+    permissions = await api.requestPermission(kind);
+    render();
+  };
+  const recheck = () => h('button', { class: 'btn', onClick: async () => ((permissions = await api.getPermissions()), render()) }, 'Check again');
+  if (p.platform === 'darwin') {
+    cards.push(
+      h(
+        'div',
+        { class: 'card' },
+        h('div', { class: 'card-head' }, h('strong', {}, 'Screen Recording'), h('span', { class: `badge ${p.screen === 'granted' ? '' : 'warn'}` }, p.screen === 'granted' ? 'Allowed' : 'Not allowed')),
+        h('p', {}, 'Needed for Screen. macOS asks you to restart Aloft after allowing it.'),
+        p.screen === 'granted' ? null : h('div', { class: 'row' }, h('button', { class: 'btn', onClick: request('screen') }, 'Open System Settings'), recheck()),
+      ),
+      h(
+        'div',
+        { class: 'card' },
+        h('div', { class: 'card-head' }, h('strong', {}, 'Accessibility'), h('span', { class: `badge ${p.accessibility ? '' : 'warn'}` }, p.accessibility ? 'Allowed' : 'Not allowed')),
+        h('p', {}, 'Needed for Act, so Aloft can click and type in other apps.'),
+        p.accessibility ? null : h('div', { class: 'row' }, h('button', { class: 'btn', onClick: request('accessibility') }, 'Open System Settings'), recheck()),
+      ),
+    );
+  } else {
+    cards.push(
+      h(
+        'div',
+        { class: 'card' },
+        h('div', { class: 'card-head' }, h('strong', {}, 'Controlling apps'), h('span', { class: `badge ${p.inputControl ? '' : 'warn'}` }, p.inputControl ? 'Available' : 'Unavailable')),
+        h('p', {}, p.inputControlNote ?? 'Aloft can see the screen and control apps on this computer when you turn on Screen and Act.'),
+        p.inputControl ? null : h('div', { class: 'row' }, recheck()),
+      ),
+    );
+  }
+  return cards;
+}
+
+function renderSettings(): HTMLElement {
+  const s = state.settings;
+  const hotkey = h('input', { type: 'text', value: s.hotkey, spellcheck: 'false', id: 'hotkey' });
+  const hotkeyMsg = cardMessages.get('hotkey');
+  const sheet = h(
+    'section',
+    { class: 'sheet', id: 'settings' },
+    h('h3', {}, 'Models'),
+    state.credentialsPersistent ? null : h('div', { class: 'card' }, h('p', {}, 'This computer has no system keychain available, so Aloft keeps keys and sign-ins in memory only. You will need to connect again after quitting.')),
+    providerCard('anthropic'),
+    providerCard('openai'),
+    providerCard('google'),
+    h('h3', {}, 'Permissions'),
+    ...permissionCards(),
+    h('h3', {}, 'General'),
+    h(
+      'div',
+      { class: 'card' },
+      h('div', { class: 'card-head' }, h('strong', {}, 'Show / hide shortcut'), state.hotkeyRegistered ? null : h('span', { class: 'badge warn' }, 'In use by another app')),
+      h(
+        'div',
+        { class: 'row' },
+        hotkey,
+        h(
+          'button',
+          {
+            class: 'btn',
+            onClick: async () => {
+              const wanted = hotkey.value.trim();
+              state.settings = await api.updateSettings({ hotkey: wanted });
+              state.hotkeyRegistered = (await api.getState()).hotkeyRegistered;
+              cardMessages.set('hotkey', state.settings.hotkey === wanted ? { text: 'Shortcut saved.', ok: true } : { text: 'That shortcut is not valid or is taken by another app.', ok: false });
+              render();
+            },
+          },
+          'Save',
+        ),
+      ),
+      h('p', {}, 'For example Alt+Space, CommandOrControl+Shift+Space or Control+`.'),
+      hotkeyMsg ? h('div', { class: `msg-line ${hotkeyMsg.ok ? 'ok' : 'err'}` }, hotkeyMsg.text) : null,
+    ),
+    h(
+      'div',
+      { class: 'card' },
+      h(
+        'label',
+        { class: 'check' },
+        (() => {
+          const box = h('input', { type: 'checkbox', onChange: () => setSetting({ launchAtLogin: box.checked }) });
+          box.checked = s.launchAtLogin;
+          return box;
+        })(),
+        h('span', {}, h('strong', {}, 'Open Aloft when I log in')),
+      ),
+    ),
+    h('div', { class: 'sheet-foot' }, h('span', {}, `Aloft ${state.version}`), h('button', { class: 'btn danger', onClick: () => api.quit() }, 'Quit Aloft')),
+  );
+  return sheet;
+}
+
+// ---------- events ----------
+
+let pendingRender = new Set<string>();
+function scheduleAssistantRender(id: string): void {
+  if (pendingRender.size === 0) {
+    requestAnimationFrame(() => {
+      for (const itemId of pendingRender) {
+        const item = state.transcript.find((i) => i.id === itemId);
+        const el = chatEl?.querySelector<HTMLElement>(`[data-id="${itemId}"]`);
+        if (item?.kind === 'assistant' && el) renderMarkdown(el, item.text);
+      }
+      pendingRender = new Set();
+      scrollToEnd();
+    });
+  }
+  pendingRender.add(id);
+}
+
+function onChatEvent(e: ChatEvent): void {
+  switch (e.type) {
+    case 'reset':
+      state.transcript = [];
+      state.busy = false;
+      render();
+      inputEl?.focus();
+      return;
+    case 'busy':
+      state.busy = e.busy;
+      if (view === 'chat') render();
+      return;
+    case 'item': {
+      const wasEmpty = state.transcript.length === 0;
+      state.transcript.push(e.item);
+      if (view !== 'chat') return;
+      if (wasEmpty || !chatEl) return render();
+      chatEl.querySelector('#thinking')?.remove();
+      chatEl.append(renderItem(e.item));
+      if (state.busy) chatEl.append(thinkingRow());
+      scrollToEnd(true);
+      return;
+    }
+    case 'text-delta': {
+      const item = state.transcript.find((i) => i.id === e.id);
+      if (item?.kind === 'assistant') {
+        item.text += e.delta;
+        if (view === 'chat') scheduleAssistantRender(e.id);
+      }
+      return;
+    }
+    case 'tool-update': {
+      const item = state.transcript.find((i) => i.id === e.id);
+      if (item?.kind === 'tool') {
+        item.status = e.status;
+        if (e.detail !== undefined) item.detail = e.detail;
+        if (view === 'chat') replaceItem(item);
+      }
+      return;
+    }
+    case 'approval-request':
+      if (view !== 'chat') {
+        view = 'chat';
+        render();
+      }
+      scrollToEnd(true);
+      return;
+  }
+}
+
+document.addEventListener('keydown', (e) => {
+  if (e.key !== 'Escape') return;
+  if (menuOpen) {
+    menuOpen = false;
+    render();
+    inputEl?.focus();
+  } else if (view === 'settings') {
+    view = 'chat';
+    render();
+    inputEl?.focus();
+  } else {
+    void api.hide();
+  }
+});
+document.addEventListener('mousedown', (e) => {
+  if (!menuOpen) return;
+  const target = e.target as HTMLElement;
+  if (!target.closest('#model-menu') && !target.closest('#model-btn')) {
+    menuOpen = false;
+    render();
+  }
+});
+// Links in replies open in the user's browser, never inside Aloft.
+document.addEventListener('click', (e) => {
+  const link = (e.target as HTMLElement).closest('a');
+  if (link) {
+    e.preventDefault();
+    void api.openExternal(link.href);
+  }
+});
+
+async function init(): Promise<void> {
+  state = await api.getState();
+  api.onChatEvent(onChatEvent);
+  api.onShown(() => {
+    if (view === 'chat') inputEl?.focus();
+  });
+  render();
+  inputEl?.focus();
+  // Warm the model list so the header shows a friendly name.
+  if (state.settings.model) void loadModels(state.settings.model.provider);
+}
+void init();

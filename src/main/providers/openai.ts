@@ -1,0 +1,176 @@
+import OpenAI from 'openai';
+import type { ModelInfo } from '../../shared/types';
+import type { ToolDef } from '../actions/tools';
+import { type ChatSession, type ImageData, type Provider, type SeedMessage, type StepOptions, type StepResult, type ToolResult, UserFacingError } from './types';
+
+import Responses = OpenAI.Responses;
+
+const BASE_URL = 'https://api.openai.com/v1';
+
+export interface OpenAIAuth {
+  /** 'oauth' = Sign in with ChatGPT (plan usage); 'apiKey' = the user's API key. */
+  method: 'oauth' | 'apiKey';
+  /** Returns a currently valid bearer token, refreshing an OAuth token when needed. */
+  token: () => Promise<string>;
+}
+
+// Error codes of the ChatGPT plan-usage route, with what the user can do about each.
+const PLAN_ERRORS: Record<string, string> = {
+  subscription_sharing_user_not_eligible: 'Your ChatGPT plan or workspace does not allow plan usage in other apps. Add an OpenAI API key in Settings instead.',
+  subscription_sharing_usage_limit_exceeded: 'You have reached a ChatGPT usage limit for this app. See ChatGPT Settings → Usage, or add an OpenAI API key.',
+  subscription_sharing_usage_unavailable: 'ChatGPT could not check your usage right now. Try again shortly.',
+  subscription_sharing_user_unavailable: 'ChatGPT account information is temporarily unavailable. Try again shortly.',
+  subscription_sharing_unsupported_capability: 'This request uses something ChatGPT plan usage does not support with this model. Try another model, or use an OpenAI API key.',
+  subscription_sharing_invalid_user: 'ChatGPT could not validate this sign-in. Try again; if it keeps failing, sign out and back in.',
+  subscription_sharing_route_not_supported: 'ChatGPT plan usage does not support this request.',
+  chatpass_v2_scope_not_authorized: 'This sign-in is not authorized for plan usage. Sign out and sign in again, allowing plan usage.',
+  chatpass_v2_invalid_authorization_context: 'This sign-in is not authorized for plan usage. Sign out and sign in again, allowing plan usage.',
+};
+
+function friendly(err: unknown, auth: OpenAIAuth): Error {
+  if (err instanceof OpenAI.APIUserAbortError || err instanceof UserFacingError) return err as Error;
+  if (err instanceof OpenAI.APIError) {
+    const known = typeof err.code === 'string' ? PLAN_ERRORS[err.code] : undefined;
+    if (known) return new UserFacingError(known);
+    if (err instanceof OpenAI.AuthenticationError) {
+      return new UserFacingError(
+        auth.method === 'oauth' ? 'ChatGPT did not accept this sign-in. Check the account, or sign out and back in from Settings.' : 'OpenAI rejected the API key. Check it in Settings.',
+      );
+    }
+    if (err instanceof OpenAI.NotFoundError) return new UserFacingError('That model is not available to this account. Pick another model.');
+    if (err instanceof OpenAI.RateLimitError) return new UserFacingError('OpenAI rate limit reached. Wait a moment and try again.');
+    if (err instanceof OpenAI.APIConnectionError) return new UserFacingError('Could not reach OpenAI. Check your internet connection.');
+    return new UserFacingError(`OpenAI error${err.status ? ` ${err.status}` : ''}: ${err.message}`);
+  }
+  return err instanceof Error ? err : new Error(String(err));
+}
+
+const imageUrl = (image: ImageData) => `data:${image.mediaType};base64,${image.base64}`;
+
+class OpenAISession implements ChatSession {
+  readonly provider = 'openai' as const;
+  private input: Responses.ResponseInputItem[] = [];
+  private includeReasoning = true;
+
+  constructor(private auth: OpenAIAuth, private baseURL: string, public model: string, seed: SeedMessage[]) {
+    for (const m of seed) this.input.push({ role: m.role, content: m.text });
+  }
+
+  addUser(text: string, image?: ImageData): void {
+    const content: Responses.ResponseInputContent[] = [{ type: 'input_text', text }];
+    if (image) content.push({ type: 'input_image', image_url: imageUrl(image), detail: 'auto' });
+    this.input.push({ role: 'user', content });
+  }
+
+  addToolResults(results: ToolResult[]): void {
+    for (const r of results) {
+      const text = r.isError ? `Error: ${r.text}` : r.text;
+      this.input.push({
+        type: 'function_call_output',
+        call_id: r.id,
+        output: r.image ? [{ type: 'input_text', text }, { type: 'input_image', image_url: imageUrl(r.image), detail: 'auto' }] : text,
+      });
+    }
+  }
+
+  async step(opts: StepOptions): Promise<StepResult> {
+    const tools = opts.tools.map(
+      (t: ToolDef): Responses.FunctionTool => ({ type: 'function', name: t.name, description: t.description, parameters: t.parameters, strict: false }),
+    );
+    let response: Responses.Response;
+    for (;;) {
+      try {
+        // Plan usage requires store:false and stream:true, and its docs use no SDK retries.
+        const client = new OpenAI({ apiKey: await this.auth.token(), baseURL: this.baseURL, maxRetries: this.auth.method === 'oauth' ? 0 : 2 });
+        const stream = client.responses.stream(
+          {
+            model: this.model,
+            instructions: opts.system,
+            input: this.input,
+            store: false,
+            ...(tools.length ? { tools } : {}),
+            // Without server-side storage, reasoning must be carried in the history itself.
+            ...(this.includeReasoning ? { include: ['reasoning.encrypted_content' as const] } : {}),
+          },
+          { signal: opts.signal },
+        );
+        stream.on('response.output_text.delta', (e) => opts.onText(e.delta));
+        response = await stream.finalResponse();
+        break;
+      } catch (err) {
+        // Models without reasoning reject the include; retry once without it.
+        if (this.includeReasoning && err instanceof OpenAI.BadRequestError && err.param === 'include') {
+          this.includeReasoning = false;
+          continue;
+        }
+        throw friendly(err, this.auth);
+      }
+    }
+
+    if (response.status === 'failed') {
+      const code = response.error?.code as string | undefined;
+      throw new UserFacingError((code && PLAN_ERRORS[code]) || `OpenAI could not complete the reply: ${response.error?.message ?? 'unknown error'}`);
+    }
+
+    const calls = response.output.filter((i): i is Responses.ResponseFunctionToolCall => i.type === 'function_call');
+    if (response.status === 'incomplete') {
+      // Keep what was said, but never run tool calls from a truncated reply.
+      this.input.push(...(response.output.filter((i) => i.type === 'message') as Responses.ResponseInputItem[]));
+      const reason = response.incomplete_details?.reason;
+      return { toolCalls: [], stop: 'stopped', note: reason === 'content_filter' ? 'The reply was stopped by a content filter.' : 'The reply hit the length limit and was cut off.' };
+    }
+
+    this.input.push(...(response.output as Responses.ResponseInputItem[]));
+    if (calls.length === 0) return { toolCalls: [], stop: 'end' };
+    return {
+      stop: 'tools',
+      toolCalls: calls.map((c) => {
+        let input: unknown;
+        try {
+          input = JSON.parse(c.arguments || '{}');
+        } catch {
+          input = undefined;
+        }
+        return { id: c.call_id, name: c.name, input };
+      }),
+    };
+  }
+}
+
+const NOT_CHAT = /embedding|whisper|tts|dall-e|image|audio|realtime|moderation|transcribe|search|instruct|babbage|davinci|sora|codex-mini-latest/;
+
+export class OpenAIProvider implements Provider {
+  readonly id = 'openai' as const;
+
+  constructor(private auth: OpenAIAuth, private baseURL: string = BASE_URL) {}
+
+  async listModels(): Promise<ModelInfo[]> {
+    let res: Response;
+    try {
+      res = await fetch(`${this.baseURL}/models`, { headers: { Authorization: `Bearer ${await this.auth.token()}` } });
+    } catch (err) {
+      if (err instanceof UserFacingError) throw err;
+      throw new UserFacingError('Could not reach OpenAI. Check your internet connection.');
+    }
+    if (!res.ok) {
+      throw new UserFacingError(res.status === 401 ? (this.auth.method === 'oauth' ? 'ChatGPT did not accept this sign-in.' : 'OpenAI rejected the API key.') : `OpenAI returned ${res.status} when listing models.`);
+    }
+    const body = (await res.json()) as {
+      // Plan-usage shape
+      models?: { slug: string; display_name?: string; visibility?: string }[];
+      // API-key shape
+      data?: { id: string; created?: number }[];
+    };
+    if (body.models) {
+      return body.models.filter((m) => !m.visibility || m.visibility === 'list').map((m) => ({ provider: 'openai', id: m.slug, label: m.display_name || m.slug }));
+    }
+    return (body.data ?? [])
+      .filter((m) => /^(gpt-|o\d|chatgpt-)/.test(m.id) && !NOT_CHAT.test(m.id))
+      .sort((a, b) => (b.created ?? 0) - (a.created ?? 0))
+      .map((m) => ({ provider: 'openai', id: m.id, label: m.id }));
+  }
+
+  createSession(model: string, seed: SeedMessage[]): ChatSession {
+    return new OpenAISession(this.auth, this.baseURL, model, seed);
+  }
+}

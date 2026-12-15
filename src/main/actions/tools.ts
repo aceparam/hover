@@ -1,0 +1,150 @@
+// Provider-neutral tool definitions. The same JSON-schema tools are handed to
+// Claude, GPT and Gemini, so acting works the same whichever model is selected.
+
+export interface ToolDef {
+  name: string;
+  description: string;
+  parameters: { type: 'object'; properties: Record<string, Record<string, unknown>>; required: string[]; additionalProperties: false };
+  /** 'screen' tools need screen access; 'action' tools need actions enabled and approval. */
+  group: 'screen' | 'action';
+  /** Tools that take x/y need a screenshot to aim with, so they also need screen access. */
+  needsCoordinates?: boolean;
+}
+
+const xy = {
+  x: { type: 'integer', description: 'X in pixels on the most recent screenshot (origin top-left).' },
+  y: { type: 'integer', description: 'Y in pixels on the most recent screenshot (origin top-left).' },
+};
+
+function obj(properties: ToolDef['parameters']['properties'], required: string[]): ToolDef['parameters'] {
+  return { type: 'object', properties, required, additionalProperties: false };
+}
+
+export const TOOLS: ToolDef[] = [
+  {
+    name: 'take_screenshot',
+    group: 'screen',
+    description: "Capture the user's screen as it is right now. Call this after acting to check the result before the next step.",
+    parameters: obj({}, []),
+  },
+  {
+    name: 'click',
+    group: 'action',
+    needsCoordinates: true,
+    description: 'Click at a point on the most recent screenshot.',
+    parameters: obj(
+      {
+        ...xy,
+        button: { type: 'string', enum: ['left', 'right'], description: 'Mouse button. Default left.' },
+        count: { type: 'integer', enum: [1, 2], description: '2 for a double-click. Default 1.' },
+      },
+      ['x', 'y'],
+    ),
+  },
+  {
+    name: 'scroll',
+    group: 'action',
+    needsCoordinates: true,
+    description: 'Scroll at a point on the most recent screenshot.',
+    parameters: obj(
+      {
+        ...xy,
+        direction: { type: 'string', enum: ['up', 'down', 'left', 'right'] },
+        amount: { type: 'integer', description: 'Scroll steps, 1-20. Default 5.' },
+      },
+      ['x', 'y', 'direction'],
+    ),
+  },
+  {
+    name: 'type_text',
+    group: 'action',
+    description: 'Type text into whatever currently has keyboard focus. Click the field first if needed.',
+    parameters: obj({ text: { type: 'string' } }, ['text']),
+  },
+  {
+    name: 'press_keys',
+    group: 'action',
+    description:
+      'Press a key or key combination, e.g. "enter", "escape", "tab", "cmd+c", "ctrl+shift+t", "alt+left". Modifiers: cmd, ctrl, alt, shift. Use cmd on macOS and ctrl on Windows/Linux for shortcuts.',
+    parameters: obj({ keys: { type: 'string' } }, ['keys']),
+  },
+  {
+    name: 'open_url',
+    group: 'action',
+    description: "Open an http(s) URL in the user's default browser.",
+    parameters: obj({ url: { type: 'string' } }, ['url']),
+  },
+  {
+    name: 'open_app',
+    group: 'action',
+    description: 'Open or bring to the front an installed application by name, e.g. "Notes" or "Safari".',
+    parameters: obj({ name: { type: 'string' } }, ['name']),
+  },
+  {
+    name: 'wait',
+    group: 'action',
+    description: 'Wait for the UI to settle, e.g. after opening an app or loading a page.',
+    parameters: obj({ seconds: { type: 'number', description: '0.2 to 5.' } }, ['seconds']),
+  },
+];
+
+export function availableTools(opts: { screen: boolean; actions: boolean }): ToolDef[] {
+  return TOOLS.filter((t) => {
+    if (t.group === 'screen') return opts.screen;
+    if (!opts.actions) return false;
+    return !t.needsCoordinates || opts.screen;
+  });
+}
+
+export type ToolInput = Record<string, unknown>;
+
+/**
+ * Validates model-supplied input against a tool's schema. Model output is
+ * untrusted and streamed tool input is not validated server-side, so nothing
+ * runs until this passes. Returns an error string, or null when valid.
+ */
+export function validateInput(tool: ToolDef, input: unknown): string | null {
+  if (typeof input !== 'object' || input === null || Array.isArray(input)) return 'input must be an object';
+  const rec = input as ToolInput;
+  for (const key of tool.parameters.required) {
+    if (rec[key] === undefined || rec[key] === null) return `missing required field "${key}"`;
+  }
+  for (const [key, value] of Object.entries(rec)) {
+    const spec = tool.parameters.properties[key];
+    if (!spec) return `unknown field "${key}"`;
+    if (value === undefined || value === null) continue;
+    if (spec.type === 'integer' && !(typeof value === 'number' && Number.isInteger(value))) return `"${key}" must be an integer`;
+    if (spec.type === 'number' && !(typeof value === 'number' && Number.isFinite(value))) return `"${key}" must be a number`;
+    if (spec.type === 'string' && typeof value !== 'string') return `"${key}" must be a string`;
+    if (Array.isArray(spec.enum) && !spec.enum.includes(value)) return `"${key}" must be one of ${spec.enum.join(', ')}`;
+  }
+  return null;
+}
+
+/** One-line, human-readable description of a call, shown in the approval card. */
+export function summarize(name: string, input: ToolInput): string {
+  const clip = (s: unknown, n = 80) => {
+    const str = String(s ?? '');
+    return str.length > n ? `${str.slice(0, n)}…` : str;
+  };
+  switch (name) {
+    case 'take_screenshot':
+      return 'Look at the screen';
+    case 'click':
+      return `${input.count === 2 ? 'Double-click' : input.button === 'right' ? 'Right-click' : 'Click'} at (${input.x}, ${input.y})`;
+    case 'scroll':
+      return `Scroll ${input.direction} at (${input.x}, ${input.y})`;
+    case 'type_text':
+      return `Type “${clip(input.text)}”`;
+    case 'press_keys':
+      return `Press ${clip(input.keys, 40)}`;
+    case 'open_url':
+      return `Open ${clip(input.url, 100)}`;
+    case 'open_app':
+      return `Open app “${clip(input.name, 40)}”`;
+    case 'wait':
+      return `Wait ${input.seconds}s`;
+    default:
+      return name;
+  }
+}

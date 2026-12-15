@@ -1,0 +1,351 @@
+import path from 'node:path';
+import { app, BrowserWindow, globalShortcut, ipcMain, Menu, nativeImage, safeStorage, screen, shell, systemPreferences, Tray } from 'electron';
+import { PROVIDERS, type ApprovalDecision, type AppState, type PermissionStatus, type ProviderId, type Settings } from '../shared/types';
+import { inputControlStatus, perform, type InputAction } from './actions/drivers';
+import { Agent } from './agent';
+import { OAuthError, OpenAIOAuth, signedOut } from './auth/openai-oauth';
+import { captureScreen } from './capture';
+import { FakeProvider } from './providers/fake';
+import { ProviderRegistry } from './providers';
+import { UserFacingError } from './providers/types';
+import { Store } from './store';
+
+const E2E = !app.isPackaged && process.env.ALOFT_E2E === '1';
+if (E2E && process.env.ALOFT_USER_DATA) app.setPath('userData', process.env.ALOFT_USER_DATA);
+
+const WIDTH = 440;
+const HEIGHT = 640;
+const MARGIN = 24;
+const asset = (name: string) => path.join(__dirname, '..', '..', 'assets', name);
+const delay = (ms: number) => new Promise((r) => setTimeout(r, ms));
+
+let win: BrowserWindow | null = null;
+let tray: Tray | null = null;
+let store: Store;
+let registry: ProviderRegistry;
+let oauth: OpenAIOAuth;
+let agent: Agent;
+let hotkeyRegistered = false;
+let quitting = false;
+
+function isHttpUrl(url: string): boolean {
+  try {
+    const p = new URL(url).protocol;
+    return p === 'https:' || p === 'http:';
+  } catch {
+    return false;
+  }
+}
+
+function defaultPosition(): { x: number; y: number } {
+  const area = screen.getDisplayNearestPoint(screen.getCursorScreenPoint()).workArea;
+  return { x: area.x + area.width - WIDTH - MARGIN, y: area.y + MARGIN };
+}
+
+function createWindow(): BrowserWindow {
+  const w = new BrowserWindow({
+    width: WIDTH,
+    height: HEIGHT,
+    minWidth: 360,
+    minHeight: 320,
+    ...defaultPosition(),
+    show: false,
+    frame: false,
+    transparent: true,
+    hasShadow: true,
+    alwaysOnTop: true,
+    skipTaskbar: true,
+    fullscreenable: false,
+    maximizable: false,
+    // A panel floats over full-screen apps on macOS without taking over the space.
+    ...(process.platform === 'darwin' ? { type: 'panel' as const } : {}),
+    webPreferences: {
+      preload: path.join(__dirname, '..', 'preload', 'index.js'),
+      contextIsolation: true,
+      sandbox: true,
+      nodeIntegration: false,
+      spellcheck: true,
+    },
+  });
+  w.setAlwaysOnTop(true, 'floating');
+  w.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true });
+  // Keep Aloft itself out of screenshots and screen shares (macOS and Windows).
+  w.setContentProtection(true);
+
+  // The window only ever shows the bundled UI: no navigation, no new windows.
+  w.webContents.on('will-navigate', (e) => e.preventDefault());
+  w.webContents.setWindowOpenHandler(({ url }) => {
+    if (isHttpUrl(url)) void shell.openExternal(url);
+    return { action: 'deny' };
+  });
+  w.webContents.session.setPermissionRequestHandler((_wc, _permission, callback) => callback(false));
+
+  w.on('close', (e) => {
+    if (!quitting) {
+      e.preventDefault();
+      w.hide();
+    }
+  });
+  void w.loadFile(path.join(__dirname, '..', 'renderer', 'index.html'));
+  if (process.argv.includes('--dev')) w.webContents.openDevTools({ mode: 'detach' });
+  return w;
+}
+
+function showWindow(): void {
+  if (!win) return;
+  // Follow the user to whichever display they are working on.
+  const cursorDisplay = screen.getDisplayNearestPoint(screen.getCursorScreenPoint());
+  if (screen.getDisplayMatching(win.getBounds()).id !== cursorDisplay.id) win.setPosition(...(Object.values(defaultPosition()) as [number, number]));
+  win.show();
+  win.focus();
+  win.webContents.send('aloft:shown');
+}
+
+function toggleWindow(): void {
+  if (!win) return;
+  if (win.isVisible() && win.isFocused()) win.hide();
+  else showWindow();
+}
+
+function registerHotkey(accelerator: string): boolean {
+  globalShortcut.unregisterAll();
+  try {
+    hotkeyRegistered = globalShortcut.register(accelerator, toggleWindow);
+  } catch {
+    hotkeyRegistered = false;
+  }
+  return hotkeyRegistered;
+}
+
+function createTray(): void {
+  const image = nativeImage.createFromPath(asset(process.platform === 'darwin' ? 'trayTemplate.png' : 'tray.png'));
+  tray = new Tray(image);
+  tray.setToolTip('Aloft');
+  tray.setContextMenu(
+    Menu.buildFromTemplate([
+      { label: 'Show Aloft', click: showWindow },
+      { label: 'New chat', click: () => (agent.newChat(), showWindow()) },
+      { type: 'separator' },
+      { label: 'Quit Aloft', click: () => app.quit() },
+    ]),
+  );
+  tray.on('click', toggleWindow);
+}
+
+/** Hands keyboard focus back to the app the user was in, keeping Aloft visible but inert. */
+async function releaseFocus(): Promise<void> {
+  if (!win || !win.isFocused()) return;
+  if (process.platform === 'darwin') app.hide();
+  else win.hide();
+  await delay(200);
+  win.showInactive();
+  await delay(150);
+}
+
+/** Converts desktop points (DIPs) to what the platform's input API expects. */
+function toDevice(action: InputAction): InputAction {
+  if (action.type !== 'click' && action.type !== 'scroll') return action;
+  if (process.platform === 'win32') return { ...action, ...screen.dipToScreenPoint({ x: action.x, y: action.y }) };
+  if (process.platform === 'linux') {
+    const scale = screen.getDisplayNearestPoint({ x: action.x, y: action.y }).scaleFactor;
+    return { ...action, x: Math.round(action.x * scale), y: Math.round(action.y * scale) };
+  }
+  return action;
+}
+
+async function performAction(action: InputAction): Promise<void> {
+  if (process.platform === 'darwin' && action.type !== 'openApp' && !systemPreferences.isTrustedAccessibilityClient(false)) {
+    throw new Error('Aloft is not allowed to control this Mac yet. The user needs to enable it in System Settings → Privacy & Security → Accessibility.');
+  }
+  // Let clicks pass through Aloft's own window if it happens to cover the target.
+  const passthrough = (action.type === 'click' || action.type === 'scroll') && win !== null && !win.isDestroyed();
+  if (passthrough) win!.setIgnoreMouseEvents(true);
+  try {
+    await perform(toDevice(action));
+  } finally {
+    if (passthrough && !win!.isDestroyed()) win!.setIgnoreMouseEvents(false);
+  }
+}
+
+async function permissions(): Promise<PermissionStatus> {
+  const control = await inputControlStatus();
+  return {
+    platform: process.platform,
+    screen: process.platform === 'darwin' ? systemPreferences.getMediaAccessStatus('screen') : 'granted',
+    accessibility: process.platform === 'darwin' ? systemPreferences.isTrustedAccessibilityClient(false) : true,
+    inputControl: control.ok,
+    inputControlNote: control.note,
+  };
+}
+
+function state(): AppState {
+  return {
+    settings: store.getSettings(),
+    connections: registry.status(),
+    transcript: agent.getTranscript(),
+    busy: agent.busy,
+    version: app.getVersion(),
+    hotkeyRegistered,
+    credentialsPersistent: store.persistent,
+  };
+}
+
+const isProvider = (v: unknown): v is ProviderId => typeof v === 'string' && v in PROVIDERS;
+
+function registerIpc(): void {
+  const handle = (channel: string, fn: (...args: any[]) => unknown) =>
+    ipcMain.handle(`aloft:${channel}`, (event, ...args) => {
+      // Only Aloft's own window may call into the main process.
+      if (!win || event.sender !== win.webContents) throw new Error('forbidden');
+      return fn(...args);
+    });
+
+  handle('getState', state);
+
+  handle('updateSettings', (patch: Partial<Settings>) => {
+    if (typeof patch !== 'object' || patch === null) return store.getSettings();
+    const before = store.getSettings();
+    if (typeof patch.hotkey === 'string' && patch.hotkey !== before.hotkey) {
+      if (!registerHotkey(patch.hotkey)) {
+        registerHotkey(before.hotkey);
+        delete patch.hotkey;
+      }
+    }
+    if (typeof patch.launchAtLogin === 'boolean' && app.isPackaged) app.setLoginItemSettings({ openAtLogin: patch.launchAtLogin });
+    return store.updateSettings(patch);
+  });
+
+  handle('listModels', async (provider: unknown) => {
+    if (!isProvider(provider)) return { models: [], error: 'Unknown provider.' };
+    try {
+      return { models: await registry.get(provider).listModels() };
+    } catch (err) {
+      return { models: [], error: err instanceof UserFacingError ? err.message : 'Could not load the model list.' };
+    }
+  });
+
+  handle('setApiKey', async (provider: unknown, key: unknown) => {
+    if (!isProvider(provider) || typeof key !== 'string' || !key.trim()) return { ok: false, error: 'Enter an API key.', connections: registry.status() };
+    const previous = store.getApiKey(provider);
+    await store.setApiKey(provider, key.trim());
+    registry.invalidate(provider);
+    try {
+      // Listing models is a free call that proves the key works.
+      if (!(provider === 'openai' && registry.status().find((c) => c.provider === 'openai')?.method === 'oauth')) await registry.get(provider).listModels();
+      return { ok: true, connections: registry.status() };
+    } catch (err) {
+      await store.setApiKey(provider, previous);
+      registry.invalidate(provider);
+      return { ok: false, error: err instanceof UserFacingError ? err.message : 'Could not verify that key.', connections: registry.status() };
+    }
+  });
+
+  handle('signInOpenAI', async () => {
+    try {
+      const record = await oauth.signIn(store.getOpenAIOAuth());
+      await store.setOpenAIOAuth(record);
+      registry.invalidate('openai');
+      showWindow();
+      return { ok: true, connections: registry.status() };
+    } catch (err) {
+      const cancelled = err instanceof OAuthError && err.code === 'cancelled';
+      return { ok: false, error: cancelled ? undefined : err instanceof OAuthError ? err.message : 'Sign-in failed. Check your connection and try again.', connections: registry.status() };
+    }
+  });
+
+  handle('cancelSignIn', () => oauth.cancel());
+
+  handle('disconnect', async (provider: unknown) => {
+    if (!isProvider(provider)) return { connections: registry.status() };
+    let note: string | undefined;
+    const record = store.getOpenAIOAuth();
+    if (provider === 'openai' && record?.refreshToken) {
+      if (!(await oauth.revoke(record))) note = 'Signed out here, but OpenAI did not confirm it. You can also disconnect Aloft in ChatGPT Settings.';
+      await store.setOpenAIOAuth(signedOut(record));
+    } else {
+      await store.setApiKey(provider, undefined);
+    }
+    registry.invalidate(provider);
+    const settings = store.getSettings();
+    if (settings.model?.provider === provider && registry.status().find((c) => c.provider === provider)?.method === null) store.updateSettings({ model: null });
+    return { connections: registry.status(), note };
+  });
+
+  handle('send', (text: unknown) => {
+    if (typeof text === 'string') void agent.send(text);
+  });
+  handle('stop', () => agent.stop());
+  handle('newChat', () => agent.newChat());
+  handle('resolveApproval', (id: unknown, decision: unknown) => {
+    if (typeof id === 'string' && (decision === 'once' || decision === 'chat' || decision === 'deny')) agent.resolveApproval(id, decision as ApprovalDecision);
+  });
+
+  handle('getPermissions', permissions);
+  handle('requestPermission', async (kind: unknown) => {
+    if (process.platform === 'darwin') {
+      if (kind === 'accessibility') {
+        systemPreferences.isTrustedAccessibilityClient(true);
+        void shell.openExternal('x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility');
+      } else if (kind === 'screen') {
+        // The first capture attempt makes macOS list Aloft under Screen Recording.
+        await captureScreen(win).catch(() => undefined);
+        void shell.openExternal('x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture');
+      }
+    }
+    return permissions();
+  });
+
+  handle('openExternal', (url: unknown) => {
+    if (typeof url === 'string' && isHttpUrl(url)) void shell.openExternal(url);
+  });
+  handle('hide', () => win?.hide());
+  handle('quit', () => app.quit());
+}
+
+if (!app.requestSingleInstanceLock()) {
+  app.quit();
+} else {
+  app.on('second-instance', showWindow);
+
+  void app.whenReady().then(async () => {
+    // Run as a menu-bar accessory: no Dock icon, and the panel can sit over full-screen apps.
+    if (process.platform === 'darwin') app.dock?.hide();
+
+    store = await Store.open(app.getPath('userData'), {
+      available: () => safeStorage.isAsyncEncryptionAvailable(),
+      encrypt: (plain) => safeStorage.encryptStringAsync(plain),
+      decrypt: async (data) => (await safeStorage.decryptStringAsync(data)).result,
+    });
+    oauth = new OpenAIOAuth({ openUrl: (url) => shell.openExternal(url) });
+    registry = new ProviderRegistry(store, oauth);
+    if (E2E && process.env.ALOFT_E2E_FAKE === '1') registry.override(new FakeProvider());
+
+    agent = new Agent({
+      getSettings: () => store.getSettings(),
+      getProvider: (id) => registry.get(id),
+      emit: (event) => {
+        if (win && !win.isDestroyed()) win.webContents.send('aloft:chat', event);
+        // An approval is waiting on the user: make sure they can see it.
+        if (event.type === 'approval-request' && win && !win.isVisible()) win.showInactive();
+      },
+      capture: () => captureScreen(win),
+      perform: performAction,
+      openUrl: (url) => shell.openExternal(url),
+      releaseFocus,
+      platform: process.platform,
+    });
+
+    registerIpc();
+    win = createWindow();
+    createTray();
+    registerHotkey(store.getSettings().hotkey);
+    win.once('ready-to-show', showWindow);
+  });
+
+  app.on('before-quit', () => {
+    quitting = true;
+  });
+  app.on('will-quit', () => globalShortcut.unregisterAll());
+  // Aloft lives in the tray; closing the window does not quit it.
+  app.on('window-all-closed', () => undefined);
+}
