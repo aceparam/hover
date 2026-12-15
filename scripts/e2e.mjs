@@ -192,7 +192,16 @@ foreach ($w in $all) {
       await send(`just type ${text}`);
       await page.locator('.tool.pending').waitFor();
       await page.click('.approve .btn:has-text("Allow")');
-      await lastAssistant().filter({ hasText: /Keystrokes were sent|Failed:/ }).waitFor({ timeout: 60_000 });
+      await lastAssistant()
+        .filter({ hasText: /Keystrokes were sent|Failed:/ })
+        .waitFor({ timeout: 30_000 })
+        .catch(async (err) => {
+          await shot('3b-notepad-failed');
+          console.error('chat:', await page.locator('.msg, .tool').allInnerTexts());
+          console.error('windows:', await ps("Get-Process | Where-Object { $_.MainWindowTitle } | ForEach-Object { $_.ProcessName + ' = ' + $_.MainWindowTitle }"));
+          console.error('notepad:', JSON.stringify(await readNotepad()));
+          throw err;
+        });
       await shot('3b-notepad');
       const reply = await lastAssistant().innerText();
       assert.match(reply, /Keystrokes were sent to the window titled ".*Notepad/, `typing should reach Notepad, got: ${reply}`);
