@@ -169,3 +169,13 @@ footer { border-top: 1px solid var(--border); padding: 10px; }
 .check { display: flex; align-items: flex-start; gap: 8px; }
 .check input { margin-top: 3px; }
 .sheet-foot { display: flex; justify-content: space-between; align-items: center; margin-top: 14px; color: var(--text-dim); font-size: 12px; }
+
+/* Voice */
+.toggle[data-voice='hearing'] { color: #fff; background: var(--accent); }
+.toggle[data-voice='hearing'] svg { animation: pulse 0.9s ease-in-out infinite; }
+.toggle[data-voice='starting'], .toggle[data-voice='transcribing'] { opacity: 0.75; }
+@keyframes pulse { 50% { transform: scale(1.25); } }
+.voice-note { margin-top: 6px; font-size: 12px; color: var(--err); }
+.check + .check { margin-top: 10px; }
+.check small { display: block; margin-top: 2px; color: var(--text-dim); font-size: 12px; line-height: 1.35; }
+.card select { flex: 1; padding: 5px 8px; border-radius: 7px; border: 1px solid var(--border); background: var(--bg-raised, transparent); color: var(--text); font: inherit; }

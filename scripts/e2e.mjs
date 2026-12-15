@@ -23,7 +23,8 @@ if (shots) fs.mkdirSync(shots, { recursive: true });
 
 const app = await electron.launch({
   executablePath: electronPath,
-  args: ['.', '--no-sandbox'],
+  // A recorded sentence stands in for the microphone.
+  args: ['.', '--no-sandbox', '--use-fake-device-for-media-stream', `--use-file-for-fake-audio-capture=${path.resolve('test/fixtures/speech.wav')}%noloop`],
   env: { ...process.env, HOVER_E2E: '1', HOVER_E2E_FAKE: '1', HOVER_USER_DATA: path.join(tmp, 'data') },
 });
 let failed = false;
@@ -129,6 +130,15 @@ $f.Controls.Add($t)
   await page.click('[aria-label="New chat"]');
   await page.waitForSelector('.empty');
   step('new chat clears the conversation');
+
+  // Voice: the recording is heard, turned into text on-device and sent as a message.
+  await page.click('#toggle-listen');
+  await page.locator('.msg.user', { hasText: /fellow Americans/i }).waitFor({ timeout: 120_000 });
+  await page.locator('.msg.assistant').first().waitFor();
+  await shot('5-voice');
+  await page.click('#toggle-listen');
+  await page.waitForSelector('#toggle-listen[aria-pressed="false"]');
+  step('listening turns speech into a message without any typing');
 } catch (err) {
   failed = true;
   console.error(err);

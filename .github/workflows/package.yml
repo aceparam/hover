@@ -28,6 +28,13 @@ jobs:
           node-version: 22
           cache: npm
       - run: npm ci
+      - name: Speech models (cached)
+        uses: actions/cache@v4
+        with:
+          path: models
+          key: speech-models-${{ hashFiles('scripts/fetch-models.mjs') }}
+          enableCrossOsArchive: true
+      - run: npm run models
       - run: npm test
       - run: npm run dist -- --publish never
         env:

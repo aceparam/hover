@@ -142,3 +142,69 @@ describe('store', () => {
     expect(s.actionsEnabled).toBe(false);
   });
 });
+
+// ---------- voice ----------
+import { cleanTranscript, FRAME, SpeechSegmenter, stripWakeWord } from '../src/renderer/speech-segmenter';
+
+describe('speech segmenter', () => {
+  const samples = (e: ReturnType<SpeechSegmenter['push']> | undefined) => (e?.type === 'utterance' ? e.audio.length : -1);
+  const feed = (seg: SpeechSegmenter, probability: number, frames: number) => {
+    const events = [];
+    for (let i = 0; i < frames; i++) {
+      const e = seg.push(new Float32Array(FRAME).fill(probability), probability);
+      if (e) events.push(e);
+    }
+    return events;
+  };
+
+  it('emits one utterance per spoken phrase, with lead-in audio and short pauses kept', () => {
+    const seg = new SpeechSegmenter();
+    expect(feed(seg, 0.02, 40)).toEqual([]);
+    expect(feed(seg, 0.9, 30)).toEqual([{ type: 'start' }]);
+    expect(feed(seg, 0.05, 10)).toEqual([]); // a breath, not the end
+    expect(feed(seg, 0.8, 30)).toEqual([]);
+    const [done] = feed(seg, 0.01, 40);
+    // 10 lead-in + 30 + 10 + 30 spoken + 31 frames of closing silence
+    expect(samples(done)).toBe(111 * FRAME);
+    expect(feed(seg, 0.9, 5)).toEqual([{ type: 'start' }]);
+  });
+
+  it('discards clicks and coughs', () => {
+    const seg = new SpeechSegmenter();
+    expect(feed(seg, 0.9, 4)).toEqual([{ type: 'start' }]);
+    expect(feed(seg, 0.01, 40)).toEqual([{ type: 'discard' }]);
+  });
+
+  it('cuts very long speech before the recogniser limit', () => {
+    const [start, cut] = feed(new SpeechSegmenter(), 0.9, 900);
+    expect(start).toEqual({ type: 'start' });
+    expect(samples(cut)).toBeGreaterThan(20 * 16000);
+    expect(samples(cut)).toBeLessThanOrEqual(28 * 16000);
+  });
+});
+
+describe('transcript clean-up', () => {
+  it('drops what the recogniser invents from noise', () => {
+    expect(cleanTranscript(' [BLANK_AUDIO]', 1)).toBe('');
+    expect(cleanTranscript(' (keyboard clicking)', 3)).toBe('');
+    expect(cleanTranscript(' Thank you.', 1.2)).toBe('');
+    expect(cleanTranscript(' ...', 1)).toBe('');
+  });
+  it('keeps real speech', () => {
+    expect(cleanTranscript(' Open my calendar. [music]', 2.5)).toBe('Open my calendar.');
+    expect(cleanTranscript(' Thank you.', 4)).toBe('Thank you.');
+    expect(cleanTranscript(' मेरा कैलेंडर खोलो', 2)).toBe('मेरा कैलेंडर खोलो');
+  });
+});
+
+describe('wake word', () => {
+  it('accepts speech addressed to Hover and removes the name', () => {
+    expect(stripWakeWord('Hover, what is on my screen?')).toBe('What is on my screen?');
+    expect(stripWakeWord('Hey Hoover open Notepad')).toBe('Open Notepad');
+    expect(stripWakeWord('hover.')).toBe('');
+  });
+  it('ignores everything else', () => {
+    expect(stripWakeWord('What is on my screen?')).toBeNull();
+    expect(stripWakeWord('I was hovering over it')).toBeNull();
+  });
+});

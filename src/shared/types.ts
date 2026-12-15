@@ -31,6 +31,12 @@ export interface Settings {
   actionsEnabled: boolean;
   hotkey: string;
   launchAtLogin: boolean;
+  /** Voice mode: keep the microphone open and send what the user says. Off by default. */
+  listening: boolean;
+  /** Only act on speech that starts with "Hover". */
+  wakeWord: boolean;
+  /** Language spoken, as a Whisper language code such as "en" or "hi". */
+  voiceLanguage: string;
 }
 
 export const DEFAULT_SETTINGS: Settings = {
@@ -39,6 +45,9 @@ export const DEFAULT_SETTINGS: Settings = {
   actionsEnabled: false,
   hotkey: 'Alt+Space',
   launchAtLogin: false,
+  listening: false,
+  wakeWord: false,
+  voiceLanguage: 'en',
 };
 
 export type TranscriptItem =
@@ -96,9 +105,12 @@ export interface HoverApi {
   resolveApproval(id: string, decision: ApprovalDecision): Promise<void>;
   getPermissions(): Promise<PermissionStatus>;
   requestPermission(kind: 'screen' | 'accessibility'): Promise<PermissionStatus>;
+  /** Asks the OS for microphone access (macOS prompts once). Resolves false when refused. */
+  requestMicrophone(): Promise<boolean>;
   openExternal(url: string): Promise<void>;
   hide(): Promise<void>;
   quit(): Promise<void>;
   onChatEvent(cb: (e: ChatEvent) => void): () => void;
   onShown(cb: () => void): () => void;
+  onSettings(cb: (settings: Settings) => void): () => void;
 }

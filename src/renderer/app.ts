@@ -1,5 +1,7 @@
 import DOMPurify from 'dompurify';
 import { marked } from 'marked';
+import { stripWakeWord } from './speech-segmenter';
+import { Voice, type VoiceState } from './voice';
 import { PROVIDERS, type HoverApi, type AppState, type ChatEvent, type ConnectionStatus, type ModelInfo, type PermissionStatus, type ProviderId, type TranscriptItem } from '../shared/types';
 
 declare global {
@@ -42,6 +44,7 @@ const ICONS = {
   eye: '<path d="M2 12s3.6-7 10-7 10 7 10 7-3.6 7-10 7-10-7-10-7z"/><circle cx="12" cy="12" r="3"/>',
   pointer: '<path d="M5 3l14 8-6 2-2 6z"/>',
   send: '<path d="M12 19V5M5 12l7-7 7 7"/>',
+  mic: '<rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3"/>',
   stop: '<rect x="7" y="7" width="10" height="10" rx="1.5" fill="currentColor"/>',
 };
 
@@ -90,6 +93,7 @@ function render(): void {
   const parts = [renderHeader(), view === 'settings' ? renderSettings() : renderChat(), view === 'chat' ? renderComposer() : null, menuOpen ? renderMenu() : null];
   root.replaceChildren(...parts.filter((p): p is HTMLElement => p !== null));
   if (view === 'chat' && focusInput) inputEl?.focus();
+  updateListenPill();
   scrollToEnd(true);
 }
 
@@ -238,9 +242,15 @@ function renderComposer(): HTMLElement {
         { class: 'composer-row' },
         toggle('toggle-screen', 'Screen', s.screenAccess ? 'Hover sees your screen with each message. Click to turn off.' : 'Let Hover see your screen with each message', s.screenAccess, 'eye', () => setSetting({ screenAccess: !s.screenAccess })),
         toggle('toggle-act', 'Act', s.actionsEnabled ? 'Hover can click and type in your apps, asking first. Click to turn off.' : 'Let Hover click and type in your apps (it asks first)', s.actionsEnabled, 'pointer', () => setSetting({ actionsEnabled: !s.actionsEnabled })),
+        toggle('toggle-listen', LISTEN_TEXT[voiceState], 'Talk instead of typing. Hover keeps listening and sends what you say; speech is turned into text on this computer.', voiceState !== 'off' && voiceState !== 'error', 'mic', () => setListening(!state.settings.listening)),
         h('div', { class: 'spacer' }),
         sendBtn,
       ),
+      (() => {
+        const note = h('div', { class: 'voice-note', id: 'voice-note' }, voiceError);
+        note.hidden = !voiceError;
+        return note;
+      })(),
     ),
   );
 }
@@ -269,6 +279,96 @@ function submit(): void {
   if (inputEl) inputEl.value = '';
   autosize();
   void api.send(text);
+}
+
+// ---------- voice ----------
+
+const LANGUAGES: [string, string][] = [
+  ['en', 'English'], ['hi', 'Hindi'], ['es', 'Spanish'], ['fr', 'French'], ['de', 'German'], ['pt', 'Portuguese'], ['it', 'Italian'], ['nl', 'Dutch'],
+  ['ru', 'Russian'], ['ar', 'Arabic'], ['zh', 'Chinese'], ['ja', 'Japanese'], ['ko', 'Korean'], ['tr', 'Turkish'], ['id', 'Indonesian'], ['bn', 'Bengali'],
+  ['ta', 'Tamil'], ['te', 'Telugu'], ['mr', 'Marathi'], ['gu', 'Gujarati'], ['pa', 'Punjabi'], ['ur', 'Urdu'],
+];
+
+let voiceState: VoiceState = 'off';
+let voiceError = '';
+/** What was said while Hover was still busy with the previous request. */
+const spoken: string[] = [];
+
+const voice = new Voice({
+  onState: (next, error) => {
+    voiceState = next;
+    if (next === 'error') voiceError = error ?? 'Voice stopped unexpectedly.';
+    else if (next === 'starting' || next === 'hearing') voiceError = '';
+    if (next === 'error') {
+      // The microphone is closed, so the switch must not claim Hover is still listening.
+      state.settings.listening = false;
+      void api.updateSettings({ listening: false });
+    }
+    updateListenPill();
+  },
+  onTranscript: (text) => {
+    let request: string | null = text;
+    if (state.settings.wakeWord) request = stripWakeWord(text);
+    if (!request) return;
+    if (state.busy && /^(stop|cancel|never ?mind)[.!]?$/i.test(request)) {
+      spoken.length = 0;
+      void api.stop();
+      return;
+    }
+    spoken.push(request);
+    flushSpoken();
+  },
+});
+
+function flushSpoken(): void {
+  if (state.busy || spoken.length === 0) return;
+  if (!state.settings.model) {
+    spoken.length = 0;
+    voiceError = 'Choose a model first, then speak again.';
+    updateListenPill();
+    return;
+  }
+  // Sentences spoken back to back while Hover was busy belong to one request.
+  void api.send(spoken.splice(0).join(' '));
+}
+
+const LISTEN_TEXT: Record<VoiceState, string> = { off: 'Listen', starting: 'Starting…', listening: 'Listening', hearing: 'Hearing you…', transcribing: 'Got it…', error: 'Listen' };
+
+function updateListenPill(): void {
+  const pill = document.getElementById('toggle-listen');
+  if (pill) {
+    pill.setAttribute('aria-pressed', String(voiceState !== 'off' && voiceState !== 'error'));
+    pill.setAttribute('data-voice', voiceState);
+    pill.lastChild!.textContent = LISTEN_TEXT[voiceState];
+  }
+  const note = document.getElementById('voice-note');
+  if (note) {
+    note.textContent = voiceError;
+    note.hidden = !voiceError;
+  }
+}
+
+/** Opens or closes the microphone to match the saved setting. */
+async function syncVoice(): Promise<void> {
+  const want = state.settings.listening;
+  if (want && !voice.running) {
+    if (!(await api.requestMicrophone())) {
+      voiceError = 'Hover is not allowed to use the microphone. Allow it in System Settings → Privacy & Security → Microphone.';
+      state.settings = await api.updateSettings({ listening: false });
+      return updateListenPill();
+    }
+    await voice.start(state.settings.voiceLanguage);
+  } else if (!want && voice.running) {
+    spoken.length = 0;
+    voice.stop();
+  }
+}
+
+async function setListening(on: boolean): Promise<void> {
+  voiceError = '';
+  state.settings = await api.updateSettings({ listening: on });
+  await syncVoice();
+  updateListenPill();
 }
 
 // ---------- model menu ----------
@@ -521,6 +621,43 @@ function renderSettings(): HTMLElement {
     providerCard('google'),
     h('h3', {}, 'Permissions'),
     ...permissionCards(),
+    h('h3', {}, 'Voice'),
+    h(
+      'div',
+      { class: 'card' },
+      h(
+        'label',
+        { class: 'check' },
+        (() => {
+          const box = h('input', { type: 'checkbox', id: 'listening', onChange: () => setListening(box.checked).then(render) });
+          box.checked = s.listening;
+          return box;
+        })(),
+        h('span', {}, h('strong', {}, 'Always listen'), h('small', {}, 'Hover keeps the microphone open, even while hidden, and sends what you say as a message. Speech is turned into text on this computer; audio never leaves it.')),
+      ),
+      h(
+        'label',
+        { class: 'check' },
+        (() => {
+          const box = h('input', { type: 'checkbox', id: 'wake-word', onChange: () => setSetting({ wakeWord: box.checked }) });
+          box.checked = s.wakeWord;
+          return box;
+        })(),
+        h('span', {}, h('strong', {}, 'Only when I say “Hover” first'), h('small', {}, 'Ignores everything else it hears. Useful when other people are talking nearby.')),
+      ),
+      h(
+        'div',
+        { class: 'row' },
+        h('span', {}, 'I speak'),
+        (() => {
+          const select = h('select', { id: 'voice-language', onChange: () => (voice.setLanguage(select.value), void setSetting({ voiceLanguage: select.value })) });
+          for (const [code, name] of LANGUAGES) select.append(h('option', { value: code }, name));
+          select.value = s.voiceLanguage;
+          return select;
+        })(),
+      ),
+      voiceError ? h('div', { class: 'msg-line err' }, voiceError) : null,
+    ),
     h('h3', {}, 'General'),
     h(
       'div',
@@ -596,6 +733,7 @@ function onChatEvent(e: ChatEvent): void {
     case 'busy':
       state.busy = e.busy;
       if (view === 'chat') render();
+      if (!e.busy) flushSpoken();
       return;
     case 'item': {
       const wasEmpty = state.transcript.length === 0;
@@ -672,8 +810,13 @@ async function init(): Promise<void> {
   api.onShown(() => {
     if (view === 'chat') inputEl?.focus();
   });
+  api.onSettings((settings) => {
+    state.settings = settings;
+    void syncVoice().then(render);
+  });
   render();
   inputEl?.focus();
+  void syncVoice();
   // Warm the model list so the header shows a friendly name.
   if (state.settings.model) void loadModels(state.settings.model.provider);
 }

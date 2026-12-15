@@ -65,6 +65,8 @@ function createWindow(): BrowserWindow {
       sandbox: true,
       nodeIntegration: false,
       spellcheck: true,
+      // Voice mode keeps listening while the window is hidden.
+      backgroundThrottling: false,
     },
   });
   w.setAlwaysOnTop(true, 'floating');
@@ -78,7 +80,12 @@ function createWindow(): BrowserWindow {
     if (isHttpUrl(url)) void shell.openExternal(url);
     return { action: 'deny' };
   });
-  w.webContents.session.setPermissionRequestHandler((_wc, _permission, callback) => callback(false));
+  // The only permission Hover's own page may have is the microphone, for voice mode.
+  w.webContents.session.setPermissionRequestHandler((wc, permission, callback, details) => {
+    const types = (details as { mediaTypes?: string[] }).mediaTypes ?? [];
+    callback(wc === w.webContents && permission === 'media' && types.length > 0 && types.every((t) => t === 'audio'));
+  });
+  w.webContents.session.setPermissionCheckHandler((wc, permission, _origin, details) => wc === w.webContents && permission === 'media' && (details as { mediaType?: string }).mediaType === 'audio');
 
   w.on('close', (e) => {
     if (!quitting) {
@@ -117,19 +124,33 @@ function registerHotkey(accelerator: string): boolean {
   return hotkeyRegistered;
 }
 
+/** Saves settings and tells the window, for changes made outside it (the tray menu). */
+function applySettings(patch: Partial<Settings>): void {
+  const settings = store.updateSettings(patch);
+  if (win && !win.isDestroyed()) win.webContents.send('hover:settings', settings);
+  updateTrayMenu();
+}
+
 function createTray(): void {
   const image = nativeImage.createFromPath(asset(process.platform === 'darwin' ? 'trayTemplate.png' : 'tray.png'));
   tray = new Tray(image);
-  tray.setToolTip('Hover');
+  tray.on('click', toggleWindow);
+  updateTrayMenu();
+}
+
+function updateTrayMenu(): void {
+  if (!tray) return;
+  const listening = store.getSettings().listening;
+  tray.setToolTip(listening ? 'Hover (listening)' : 'Hover');
   tray.setContextMenu(
     Menu.buildFromTemplate([
       { label: 'Show Hover', click: showWindow },
+      { label: 'Listening', type: 'checkbox', checked: listening, click: (item) => applySettings({ listening: item.checked }) },
       { label: 'New chat', click: () => (agent.newChat(), showWindow()) },
       { type: 'separator' },
       { label: 'Quit Hover', click: () => app.quit() },
     ]),
   );
-  tray.on('click', toggleWindow);
 }
 
 /** Hands keyboard focus back to the app the user was in, keeping Hover visible but inert. */
@@ -212,7 +233,9 @@ function registerIpc(): void {
       }
     }
     if (typeof patch.launchAtLogin === 'boolean' && app.isPackaged) app.setLoginItemSettings({ openAtLogin: patch.launchAtLogin });
-    return store.updateSettings(patch);
+    const saved = store.updateSettings(patch);
+    updateTrayMenu();
+    return saved;
   });
 
   handle('listModels', async (provider: unknown) => {
@@ -272,7 +295,10 @@ function registerIpc(): void {
   });
 
   handle('send', (text: unknown) => {
-    if (typeof text === 'string') void agent.send(text);
+    if (typeof text !== 'string') return;
+    // A spoken request can arrive while Hover is hidden: show the reply without taking focus.
+    if (win && !win.isVisible()) win.showInactive();
+    void agent.send(text);
   });
   handle('stop', () => agent.stop());
   handle('newChat', () => agent.newChat());
@@ -295,12 +321,20 @@ function registerIpc(): void {
     return permissions();
   });
 
+  handle('requestMicrophone', async () => {
+    if (process.platform !== 'darwin') return true;
+    return systemPreferences.askForMediaAccess('microphone').catch(() => false);
+  });
+
   handle('openExternal', (url: unknown) => {
     if (typeof url === 'string' && isHttpUrl(url)) void shell.openExternal(url);
   });
   handle('hide', () => win?.hide());
   handle('quit', () => app.quit());
 }
+
+// Lets the speech models use several CPU cores (WebAssembly threads) in Hover's local page.
+app.commandLine.appendSwitch('enable-features', 'SharedArrayBuffer');
 
 if (!app.requestSingleInstanceLock()) {
   app.quit();

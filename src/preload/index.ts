@@ -1,5 +1,5 @@
 import { contextBridge, ipcRenderer } from 'electron';
-import type { HoverApi, ChatEvent } from '../shared/types';
+import type { HoverApi, ChatEvent, Settings } from '../shared/types';
 
 const invoke = (channel: string) => (...args: unknown[]) => ipcRenderer.invoke(`hover:${channel}`, ...args);
 
@@ -23,11 +23,13 @@ const api: HoverApi = {
   resolveApproval: invoke('resolveApproval'),
   getPermissions: invoke('getPermissions'),
   requestPermission: invoke('requestPermission'),
+  requestMicrophone: invoke('requestMicrophone'),
   openExternal: invoke('openExternal'),
   hide: invoke('hide'),
   quit: invoke('quit'),
   onChatEvent: (cb) => subscribe<ChatEvent>('chat', cb),
   onShown: (cb) => subscribe<void>('shown', cb),
+  onSettings: (cb) => subscribe<Settings>('settings', cb),
 };
 
 contextBridge.exposeInMainWorld('hover', api);

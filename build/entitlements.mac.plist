@@ -8,5 +8,8 @@
     <!-- Lets Hover ask System Events to type and press keys (the user is prompted by macOS). -->
     <key>com.apple.security.automation.apple-events</key>
     <true/>
+    <!-- Microphone, for voice mode (speech is recognised on this Mac). -->
+    <key>com.apple.security.device.audio-input</key>
+    <true/>
   </dict>
 </plist>

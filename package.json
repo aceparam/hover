@@ -7,7 +7,8 @@
   "author": "Hover contributors",
   "main": "dist/main/index.js",
   "scripts": {
-    "build": "node scripts/build.mjs",
+    "models": "node scripts/fetch-models.mjs",
+    "build": "npm run models && node scripts/build.mjs",
     "start": "npm run build && electron .",
     "dev": "npm run build && electron . --dev",
     "typecheck": "tsc --noEmit",
@@ -20,6 +21,7 @@
   "devDependencies": {
     "@anthropic-ai/sdk": "^1.21.0",
     "@google/genai": "^3.9.0",
+    "@huggingface/transformers": "^4.3.2",
     "@types/dompurify": "^3.0.5",
     "@types/node": "^26.6.12",
     "dompurify": "^3.5.1",
@@ -43,6 +45,7 @@
       "dist/**/*",
       "!dist/**/*.map",
       "assets/**/*",
+      "models/**/*",
       "package.json"
     ],
     "icon": "assets/icon.png",
@@ -58,6 +61,7 @@
       "entitlementsInherit": "build/entitlements.mac.plist",
       "extendInfo": {
         "LSUIElement": true,
+        "NSMicrophoneUsageDescription": "Hover listens for your spoken requests when you turn on Listen. Speech is turned into text on this Mac; audio is never sent anywhere.",
         "NSAppleEventsUsageDescription": "Hover uses System Events to type and press keys in your apps when you turn on Act and approve an action."
       }
     },
