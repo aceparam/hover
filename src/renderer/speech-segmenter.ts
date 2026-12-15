@@ -10,13 +10,30 @@ const CONTINUE_THRESHOLD = 0.35;
 /** Audio kept from just before speech is detected, so first syllables are not clipped. */
 const PRE_ROLL_FRAMES = 10;
 /** A pause this long ends the utterance. Long enough to breathe mid-sentence. */
-const END_SILENCE_FRAMES = Math.round((1.0 * SAMPLE_RATE) / FRAME);
+const END_SILENCE_FRAMES = Math.round((0.75 * SAMPLE_RATE) / FRAME);
+/**
+ * After this much silence the speaker has probably finished, so recognition
+ * starts early. If they carry on, that work is thrown away; if not, the text is
+ * ready the moment the pause is long enough.
+ */
+const EARLY_SILENCE_FRAMES = Math.round((0.35 * SAMPLE_RATE) / FRAME);
 /** Shorter bursts are coughs, clicks and key presses, not speech. */
 const MIN_SPEECH_FRAMES = Math.round((0.3 * SAMPLE_RATE) / FRAME);
 /** Whisper handles at most 30 s at a time. */
 const MAX_FRAMES = Math.round((28 * SAMPLE_RATE) / FRAME);
 
-export type SegmentEvent = { type: 'start' } | { type: 'discard' } | { type: 'utterance'; audio: Float32Array };
+export type SegmentEvent =
+  | { type: 'start' }
+  | { type: 'discard' }
+  /** Probably finished: `audio` so far. `speech` identifies it, and matches the utterance that follows if nothing more is said. */
+  | { type: 'early'; audio: Float32Array; speech: number }
+  | { type: 'utterance'; audio: Float32Array; speech: number };
+
+function join(frames: Float32Array[]): Float32Array {
+  const audio = new Float32Array(frames.length * FRAME);
+  frames.forEach((f, i) => audio.set(f, i * FRAME));
+  return audio;
+}
 
 export class SpeechSegmenter {
   private preRoll: Float32Array[] = [];
@@ -48,15 +65,16 @@ export class SpeechSegmenter {
     } else {
       this.silentFrames++;
     }
+    if (this.silentFrames === EARLY_SILENCE_FRAMES && this.speechFrames >= MIN_SPEECH_FRAMES && this.frames.length < MAX_FRAMES) {
+      return { type: 'early', audio: join(this.frames), speech: this.speechFrames };
+    }
     if (this.silentFrames < END_SILENCE_FRAMES && this.frames.length < MAX_FRAMES) return null;
 
     const frames = this.frames;
     const spoken = this.speechFrames;
     this.reset();
     if (spoken < MIN_SPEECH_FRAMES) return { type: 'discard' };
-    const audio = new Float32Array(frames.length * FRAME);
-    frames.forEach((f, i) => audio.set(f, i * FRAME));
-    return { type: 'utterance', audio };
+    return { type: 'utterance', audio: join(frames), speech: spoken };
   }
 
   reset(): void {

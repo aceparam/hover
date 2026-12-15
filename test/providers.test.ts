@@ -80,6 +80,18 @@ describe('Anthropic', () => {
     });
   });
 
+  it('sends only the newest screenshots, so long sessions stay quick', async () => {
+    server = await mockServer(() => ({ sse: message([{ type: 'text', text: 'ok' }], 'end_turn') }));
+    const session = new AnthropicProvider('sk-ant-test', server.url).createSession('claude-opus-5-5', []);
+    for (let i = 0; i < 4; i++) session.addUser(`look ${i}`, image);
+    session.addToolResults([{ id: 'toolu_9', name: 'click', text: 'Done.', image }]);
+    await run(session);
+    expect((JSON.stringify(server.requests[0]!.body).match(/\/9j\/AAAA/g) ?? []).length).toBe(2);
+    const last = server.requests[0]!.body.messages.at(-1).content[0];
+    expect(last.content.some((b: any) => b.type === 'image')).toBe(true);
+    expect(JSON.stringify(server.requests[0]!.body.messages[0])).toContain('earlier screenshot');
+  });
+
   it('does not send fallbacks to models without it, and never runs tools from a refusal', async () => {
     server = await mockServer(() => ({ sse: message([{ type: 'tool_use', id: 'toolu_9', name: 'type_text', input: { text: 'x' } }], 'refusal') }));
     const session = new AnthropicProvider('k', server.url).createSession('claude-haiku-4-5', []);
@@ -159,6 +171,16 @@ describe('OpenAI', () => {
     ]);
   });
 
+  it('sends only the newest screenshots, so long sessions stay quick', async () => {
+    server = await mockServer(() => ({ sse: response([msg('ok')]) }));
+    const session = new OpenAIProvider({ method: 'oauth', token: async () => 'tok' }, server.url).createSession('gpt-x', []);
+    for (let i = 0; i < 4; i++) session.addUser(`look ${i}`, image);
+    session.addToolResults([{ id: 'call_9', name: 'click', text: 'Done.', image }]);
+    await run(session);
+    expect((JSON.stringify(server.requests[0]!.body).match(/\/9j\/AAAA/g) ?? []).length).toBe(2);
+    expect(JSON.stringify(server.requests[0]!.body.input.at(-1))).toContain('/9j/AAAA');
+  });
+
   it('tolerates unknown stream events and a final response with no output, as the plan route sends', async () => {
     const call = { type: 'function_call', id: 'fc_1', call_id: 'call_1', name: 'open_url', arguments: '{"url":"https://example.com"}', status: 'completed' };
     const base = { id: 'resp_1', object: 'response', created_at: 1, model: 'm', error: null, incomplete_details: null };
@@ -235,6 +257,17 @@ describe('Gemini', () => {
     const contents = server.requests[1]!.body.contents;
     expect(contents[1]).toEqual({ role: 'model', parts: [{ text: 'On it. ' }, { functionCall: { name: 'open_url', args: { url: 'https://example.com' } }, thoughtSignature: 'SIG' }] });
     expect(contents[2]).toEqual({ role: 'user', parts: [{ functionResponse: { name: 'open_url', response: { output: 'Done.' } } }, { inlineData: { mimeType: 'image/jpeg', data: '/9j/AAAA' } }] });
+  });
+
+  it('sends only the newest screenshots, so long sessions stay quick', async () => {
+    server = await mockServer(() => ({ sse: [sse(null, { candidates: [{ content: { role: 'model', parts: [{ text: 'ok' }] }, finishReason: 'STOP' }] })] }));
+    const session = new GoogleProvider('AIza-test', server.url).createSession('gemini-x', []);
+    for (let i = 0; i < 5; i++) session.addUser(`look ${i}`, image);
+    await run(session);
+    const contents = server.requests[0]!.body.contents;
+    expect((JSON.stringify(contents).match(/\/9j\/AAAA/g) ?? []).length).toBe(2);
+    expect(contents[0].parts).toEqual([{ text: 'look 0' }]);
+    expect(contents.at(-1).parts.length).toBe(2);
   });
 
   it('lists only chat-capable Gemini models', async () => {

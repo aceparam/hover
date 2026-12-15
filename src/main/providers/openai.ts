@@ -1,7 +1,7 @@
 import OpenAI from 'openai';
 import type { ModelInfo } from '../../shared/types';
 import type { ToolDef } from '../actions/tools';
-import { type ChatSession, type ImageData, type Provider, type SeedMessage, type StepOptions, type StepResult, type ToolResult, UserFacingError } from './types';
+import { type ChatSession, type ImageData, type Provider, type SeedMessage, type StepOptions, type StepResult, type ToolResult, UserFacingError, imagesToDrop, OLD_SCREENSHOT } from './types';
 
 import Responses = OpenAI.Responses;
 
@@ -73,7 +73,19 @@ class OpenAISession implements ChatSession {
     }
   }
 
+  /** Replaces all but the newest screenshots with a short note. */
+  private trimImages(): void {
+    const holders: { list: unknown[]; index: number }[] = [];
+    for (const item of this.input as unknown as { content?: unknown; output?: unknown }[]) {
+      for (const list of [item.content, item.output]) {
+        if (Array.isArray(list)) list.forEach((part, index) => (part as { type?: string }).type === 'input_image' && holders.push({ list, index }));
+      }
+    }
+    for (const h of holders.slice(0, imagesToDrop(holders.length))) h.list[h.index] = { type: 'input_text', text: OLD_SCREENSHOT };
+  }
+
   async step(opts: StepOptions): Promise<StepResult> {
+    this.trimImages();
     const tools = opts.tools.map(
       (t: ToolDef): Responses.FunctionTool => ({ type: 'function', name: t.name, description: t.description, parameters: t.parameters, strict: false }),
     );

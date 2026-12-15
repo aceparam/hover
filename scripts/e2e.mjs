@@ -35,7 +35,11 @@ try {
     console.error('renderer error:', e);
   });
   const shot = async (name) => shots && page.screenshot({ path: path.join(shots, `${name}.png`) });
-  const step = (name) => console.log(`ok - ${name}`);
+  let mark = Date.now();
+  const step = (name) => {
+    console.log(`ok - ${name} (${((Date.now() - mark) / 1000).toFixed(1)}s)`);
+    mark = Date.now();
+  };
   const send = async (text) => {
     await page.fill('#input', text);
     await page.press('#input', 'Enter');

@@ -1,6 +1,6 @@
 import { ApiError, GoogleGenAI, type Content, type Part } from '@google/genai';
 import type { ModelInfo } from '../../shared/types';
-import { type ChatSession, type ImageData, type Provider, type SeedMessage, type StepOptions, type StepResult, type ToolCall, type ToolResult, UserFacingError } from './types';
+import { type ChatSession, type ImageData, type Provider, type SeedMessage, type StepOptions, type StepResult, type ToolCall, type ToolResult, UserFacingError, imagesToDrop } from './types';
 
 /** Google's own explanation, pulled out of the JSON the SDK puts in the error message. */
 function reason(err: ApiError): string {
@@ -86,7 +86,18 @@ class GeminiSession implements ChatSession {
     this.contents.push({ role: 'user', parts: [...parts, ...images] });
   }
 
+  /** Drops all but the newest screenshots. */
+  private trimImages(): void {
+    const holders: { list: Part[]; part: Part }[] = [];
+    for (const content of this.contents) {
+      if (content.role !== 'user' || !content.parts) continue;
+      for (const part of content.parts) if (part.inlineData) holders.push({ list: content.parts, part });
+    }
+    for (const h of holders.slice(0, imagesToDrop(holders.length))) h.list.splice(h.list.indexOf(h.part), 1);
+  }
+
   async step(opts: StepOptions): Promise<StepResult> {
+    this.trimImages();
     const parts: Part[] = [];
     let finishReason: string | undefined;
     let blockReason: string | undefined;

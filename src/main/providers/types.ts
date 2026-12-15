@@ -63,3 +63,16 @@ export interface Provider {
 
 /** An error whose message is safe and useful to show to the user as-is. */
 export class UserFacingError extends Error {}
+
+/** Shown to the model in place of a screenshot that has been dropped from the history. */
+export const OLD_SCREENSHOT = '[An earlier screenshot was here. It has been removed; use the most recent one.]';
+
+/**
+ * Old screenshots are the bulk of every request and the model only needs the
+ * latest view, so history keeps few of them. Trimming happens in steps rather
+ * than every turn, so providers can still reuse their cache of the earlier turns.
+ * Returns how many of the oldest images to drop.
+ */
+export function imagesToDrop(count: number, keep = 2, slack = 2): number {
+  return count > keep + slack ? count - keep : 0;
+}

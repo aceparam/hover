@@ -1,7 +1,7 @@
 import Anthropic from '@anthropic-ai/sdk';
 import type { ModelInfo } from '../../shared/types';
 import type { ToolDef } from '../actions/tools';
-import { type ChatSession, type ImageData, type Provider, type SeedMessage, type StepOptions, type StepResult, type ToolResult, UserFacingError } from './types';
+import { type ChatSession, type ImageData, type Provider, type SeedMessage, type StepOptions, type StepResult, type ToolResult, UserFacingError, imagesToDrop, OLD_SCREENSHOT } from './types';
 
 import Beta = Anthropic.Beta;
 
@@ -57,7 +57,24 @@ class AnthropicSession implements ChatSession {
     });
   }
 
+  /** Replaces all but the newest screenshots with a short note. */
+  private trimImages(): void {
+    const holders: { list: unknown[]; index: number }[] = [];
+    for (const message of this.messages) {
+      if (message.role !== 'user' || typeof message.content === 'string') continue;
+      message.content.forEach((block, index) => {
+        if (block.type === 'image') holders.push({ list: message.content as unknown[], index });
+        else if (block.type === 'tool_result' && Array.isArray(block.content)) {
+          const inner = block.content as unknown[];
+          inner.forEach((b, i) => (b as { type: string }).type === 'image' && holders.push({ list: inner, index: i }));
+        }
+      });
+    }
+    for (const h of holders.slice(0, imagesToDrop(holders.length))) h.list[h.index] = { type: 'text', text: OLD_SCREENSHOT };
+  }
+
   async step(opts: StepOptions): Promise<StepResult> {
+    this.trimImages();
     const tools = opts.tools.map(
       (t: ToolDef): Beta.BetaTool => ({
         name: t.name,

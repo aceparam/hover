@@ -12,7 +12,8 @@ env.useBrowserCache = false;
 const wasm = env.backends.onnx.wasm;
 if (wasm) {
   wasm.wasmPaths = new URL('./ort/', self.location.href).href;
-  wasm.numThreads = Math.max(1, Math.min(4, Math.floor((navigator.hardwareConcurrency || 2) / 2)));
+  // Physical cores, roughly: more threads than that makes recognition slower, not faster.
+  wasm.numThreads = Math.max(1, Math.min(6, Math.floor((navigator.hardwareConcurrency || 2) / 2)));
 }
 
 export type WorkerIn = { type: 'init'; language: string } | { type: 'language'; language: string } | { type: 'audio'; samples: Float32Array };
@@ -53,6 +54,14 @@ async function speechProbability(frame: Float32Array): Promise<number> {
   return Number(result.output.data[0]);
 }
 
+let early: { speech: number; text: string } | null = null;
+
+async function recognise(audio: Float32Array): Promise<string> {
+  const output = (await transcribe!(audio, { language, task: 'transcribe' })) as { text?: string } | { text?: string }[];
+  const raw = (Array.isArray(output) ? output[0]?.text : output.text) ?? '';
+  return cleanTranscript(raw, audio.length / SAMPLE_RATE);
+}
+
 async function onAudio(samples: Float32Array): Promise<void> {
   if (!vad || !transcribe) return;
   const joined = new Float32Array(leftover.length + samples.length);
@@ -65,11 +74,12 @@ async function onAudio(samples: Float32Array): Promise<void> {
     if (!event) continue;
     if (event.type === 'start') post({ type: 'state', state: 'hearing' });
     else if (event.type === 'discard') post({ type: 'state', state: 'listening' });
+    else if (event.type === 'early') early = { speech: event.speech, text: await recognise(event.audio) };
     else {
       post({ type: 'state', state: 'transcribing' });
-      const output = (await transcribe(event.audio, { language, task: 'transcribe' })) as { text?: string } | { text?: string }[];
-      const raw = (Array.isArray(output) ? output[0]?.text : output.text) ?? '';
-      const text = cleanTranscript(raw, event.audio.length / SAMPLE_RATE);
+      // Reuse the head start if nothing more was said after it.
+      const text = early?.speech === event.speech ? early.text : await recognise(event.audio);
+      early = null;
       if (text) post({ type: 'transcript', text });
       post({ type: 'state', state: 'listening' });
     }

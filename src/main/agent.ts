@@ -39,7 +39,7 @@ export function systemPrompt(platform: NodeJS.Platform, opts: { screen: boolean;
   if (opts.actions) {
     lines.push(
       "You can act in the user's apps with the tools provided. Coordinates are pixels on the most recent screenshot, measured from its top-left corner.",
-      'Work in small steps and check the result on the screenshot that follows each action before continuing. Prefer keyboard shortcuts and open_url/open_app over long click sequences.',
+      'Be quick. When the next few steps are predictable, call several tools in one turn (for example click a field, type the text, press enter): they run in order and you get one screenshot of the result afterwards. Only go one step at a time when you need to see the result before deciding the next step. Prefer keyboard shortcuts and open_url/open_app over long click sequences, and do not narrate what you are about to do: act, then report briefly.',
       'Each action may need the user to approve it. If they decline, do not retry the same action; ask what they would like instead.',
       'Stop and ask before anything that cannot be undone or that speaks for the user: sending messages or email, purchases or payments, deleting data, changing account or security settings. Never type passwords or other secrets.',
     );
@@ -48,6 +48,9 @@ export function systemPrompt(platform: NodeJS.Platform, opts: { screen: boolean;
   }
   return lines.join('\n\n');
 }
+
+/** Time given to the screen to react to an action before it is photographed for the model. */
+const SETTLE_MS = 400;
 
 export class Agent {
   private transcript: TranscriptItem[] = [];
@@ -260,7 +263,7 @@ export class Agent {
       const last = [...results].reverse().find((r) => !r.isError);
       if (last) {
         try {
-          await this.delay(600);
+          await this.delay(SETTLE_MS);
           const shot = await this.deps.capture();
           this.lastFrame = shot.frame;
           last.image = shot.image;

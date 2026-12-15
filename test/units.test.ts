@@ -163,10 +163,21 @@ describe('speech segmenter', () => {
     expect(feed(seg, 0.9, 30)).toEqual([{ type: 'start' }]);
     expect(feed(seg, 0.05, 10)).toEqual([]); // a breath, not the end
     expect(feed(seg, 0.8, 30)).toEqual([]);
-    const [done] = feed(seg, 0.01, 40);
-    // 10 lead-in + 30 + 10 + 30 spoken + 31 frames of closing silence
-    expect(samples(done)).toBe(111 * FRAME);
+    const [early, done] = feed(seg, 0.01, 40);
+    // Recognition gets a head start part-way through the closing pause.
+    expect(early?.type === 'early' && early.speech === (done?.type === 'utterance' && done.speech)).toBe(true);
+    // 10 lead-in + 30 + 10 + 30 spoken + 23 frames of closing silence
+    expect(samples(done)).toBe(103 * FRAME);
     expect(feed(seg, 0.9, 5)).toEqual([{ type: 'start' }]);
+  });
+
+  it('throws away the head start when the speaker carries on', () => {
+    const seg = new SpeechSegmenter();
+    feed(seg, 0.9, 30);
+    const [early] = feed(seg, 0.01, 15);
+    feed(seg, 0.9, 20);
+    const [, done] = feed(seg, 0.01, 40);
+    expect(early?.type === 'early' && done?.type === 'utterance' && done.speech > early.speech).toBe(true);
   });
 
   it('discards clicks and coughs', () => {

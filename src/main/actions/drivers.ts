@@ -6,7 +6,7 @@
 // Commands are built as argument vectors and run with execFile: no shell is
 // involved and model-supplied text is always passed as data, never as code.
 
-import { execFile } from 'node:child_process';
+import { type ChildProcessWithoutNullStreams, execFile, spawn } from 'node:child_process';
 import type { KeyCombo, Modifier } from './keys';
 
 export type InputAction =
@@ -98,6 +98,7 @@ public static class HoverInput {
   [DllImport("user32.dll")] public static extern short VkKeyScan(char ch);
 }
 "@
+Add-Type -AssemblyName System.Windows.Forms
 # Per-monitor DPI awareness, so coordinates are physical pixels on every display.
 try { if (-not [HoverInput]::SetProcessDpiAwarenessContext([IntPtr](-4))) { [HoverInput]::SetProcessDPIAware() | Out-Null } } catch { [HoverInput]::SetProcessDPIAware() | Out-Null }
 `;
@@ -124,32 +125,35 @@ function powershell(script: string): Command {
   };
 }
 
-function winScript(a: InputAction): string {
+/** The PowerShell statements for one action, assuming the prelude has already run. */
+export function winBody(a: InputAction): string {
   switch (a.type) {
     case 'click': {
       const [down, up] = a.button === 'right' ? [0x08, 0x10] : [0x02, 0x04];
       const one = `[HoverInput]::mouse_event(${down},0,0,0,[UIntPtr]::Zero); [HoverInput]::mouse_event(${up},0,0,0,[UIntPtr]::Zero); Start-Sleep -Milliseconds 60\n`;
-      return `${PS_PRELUDE}[HoverInput]::SetCursorPos(${a.x},${a.y}) | Out-Null; Start-Sleep -Milliseconds 50\n${one.repeat(a.count)}`;
+      return `[HoverInput]::SetCursorPos(${a.x},${a.y}) | Out-Null; Start-Sleep -Milliseconds 50\n${one.repeat(a.count)}`;
     }
     case 'scroll': {
       const horizontal = a.direction === 'left' || a.direction === 'right';
       const sign = a.direction === 'up' || a.direction === 'right' ? 1 : -1;
-      return `${PS_PRELUDE}[HoverInput]::SetCursorPos(${a.x},${a.y}) | Out-Null; Start-Sleep -Milliseconds 50\n[HoverInput]::mouse_event(${horizontal ? 0x1000 : 0x0800},0,0,${sign * 120 * a.amount},[UIntPtr]::Zero)\n`;
+      return `[HoverInput]::SetCursorPos(${a.x},${a.y}) | Out-Null; Start-Sleep -Milliseconds 50\n[HoverInput]::mouse_event(${horizontal ? 0x1000 : 0x0800},0,0,${sign * 120 * a.amount},[UIntPtr]::Zero)\n`;
     }
     case 'type':
-      return `${PS_STRICT}Add-Type -AssemblyName System.Windows.Forms\n[System.Windows.Forms.SendKeys]::SendWait(${psQuote(sendKeysEscape(a.text))})\n`;
+      return `[System.Windows.Forms.SendKeys]::SendWait(${psQuote(sendKeysEscape(a.text))})\n`;
     case 'keys': {
       const named = WIN_VK[a.combo.key];
       const vk = named !== undefined ? String(named) : `([HoverInput]::VkKeyScan([char]${a.combo.key.codePointAt(0)}) -band 0xFF)`;
       const mods = a.combo.modifiers.map((m) => WIN_MODIFIER_VK[m]);
       const downs = mods.map((m) => `[HoverInput]::keybd_event(${m},0,0,[UIntPtr]::Zero)`);
       const ups = [...mods].reverse().map((m) => `[HoverInput]::keybd_event(${m},0,2,[UIntPtr]::Zero)`);
-      return `${PS_PRELUDE}$vk = [byte]${vk}\n${[...downs, '[HoverInput]::keybd_event($vk,0,0,[UIntPtr]::Zero)', '[HoverInput]::keybd_event($vk,0,2,[UIntPtr]::Zero)', ...ups].join('\n')}\n`;
+      return `$vk = [byte]${vk}\n${[...downs, '[HoverInput]::keybd_event($vk,0,0,[UIntPtr]::Zero)', '[HoverInput]::keybd_event($vk,0,2,[UIntPtr]::Zero)', ...ups].join('\n')}\n`;
     }
     case 'openApp':
-      return `${PS_STRICT}Start-Process -FilePath ${psQuote(a.name)}\n`;
+      return `Start-Process -FilePath ${psQuote(a.name)}\n`;
   }
 }
+
+const winScript = (a: InputAction) => PS_PRELUDE + winBody(a);
 
 // ---------- Linux (X11) ----------
 
@@ -202,7 +206,123 @@ function run(cmd: Command, timeoutMs = 15_000): Promise<void> {
   });
 }
 
+// Starting PowerShell and compiling the user32 bindings takes around a second.
+// Doing that once and keeping the process open makes each later action take
+// milliseconds. Actions are sent to it base64-encoded, one per line.
+const PS_HOST = `${PS_PRELUDE}[Console]::Out.WriteLine('READY')
+while ($true) {
+  $line = [Console]::In.ReadLine()
+  if ($null -eq $line) { break }
+  try {
+    Invoke-Expression ([Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($line)))
+    [Console]::Out.WriteLine('OK')
+  } catch {
+    [Console]::Out.WriteLine('ERR ' + [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes([string]$_.Exception.Message)))
+  }
+}
+`;
+
+class WindowsHost {
+  private proc: ChildProcessWithoutNullStreams | null = null;
+  private ready: Promise<void> | null = null;
+  private waiting: ((line: string) => void) | null = null;
+  private queue: Promise<unknown> = Promise.resolve();
+  /** Set after a failure, so Hover goes back to one PowerShell per action. */
+  broken = false;
+
+  private readLine(timeoutMs: number): Promise<string> {
+    return new Promise((resolve, reject) => {
+      const timer = setTimeout(() => {
+        this.waiting = null;
+        reject(new Error('The input helper did not answer.'));
+      }, timeoutMs);
+      this.waiting = (line) => {
+        clearTimeout(timer);
+        resolve(line);
+      };
+    });
+  }
+
+  start(): Promise<void> {
+    if (this.ready) return this.ready;
+    const proc = spawn(powershell(PS_HOST).file, powershell(PS_HOST).args, { windowsHide: true });
+    this.proc = proc;
+    let buffer = '';
+    proc.stdout.setEncoding('utf8');
+    proc.stdout.on('data', (chunk: string) => {
+      buffer += chunk;
+      for (let i = buffer.indexOf('\n'); i >= 0; i = buffer.indexOf('\n')) {
+        const line = buffer.slice(0, i).trim();
+        buffer = buffer.slice(i + 1);
+        const waiting = this.waiting;
+        this.waiting = null;
+        waiting?.(line);
+      }
+    });
+    proc.stderr.resume();
+    const gone = () => {
+      if (this.proc !== proc) return;
+      this.proc = null;
+      this.ready = null;
+      const waiting = this.waiting;
+      this.waiting = null;
+      waiting?.('ERR');
+    };
+    proc.on('error', gone);
+    proc.on('exit', gone);
+    this.ready = this.readLine(20_000).then((line) => {
+      if (line !== 'READY') throw new Error('The input helper could not start.');
+    });
+    this.ready.catch(() => this.stop(true));
+    return this.ready;
+  }
+
+  run(script: string): Promise<void> {
+    const job = this.queue.then(async () => {
+      await this.start();
+      const answer = this.readLine(15_000);
+      this.proc!.stdin.write(`${Buffer.from(script, 'utf8').toString('base64')}\n`);
+      const line = await answer;
+      if (line === 'OK') return;
+      const detail = line.startsWith('ERR ') ? Buffer.from(line.slice(4), 'base64').toString('utf8') : '';
+      if (!detail) this.stop(true);
+      throw new Error(detail || 'The input helper stopped.');
+    });
+    this.queue = job.catch(() => undefined);
+    return job;
+  }
+
+  stop(broken = false): void {
+    this.broken = this.broken || broken;
+    const proc = this.proc;
+    this.proc = null;
+    this.ready = null;
+    proc?.stdin.end();
+    proc?.kill();
+  }
+}
+
+const windowsHost = new WindowsHost();
+
+/** Starts the Windows input helper ahead of the first action. Safe to call repeatedly; does nothing elsewhere. */
+export function warmUp(platform: NodeJS.Platform = process.platform): void {
+  if (platform === 'win32' && !windowsHost.broken) void windowsHost.start().catch(() => undefined);
+}
+
+/** Stops the Windows input helper. */
+export function shutDown(): void {
+  windowsHost.stop();
+}
+
 export async function perform(action: InputAction, platform: NodeJS.Platform = process.platform): Promise<void> {
+  if (platform === 'win32' && !windowsHost.broken) {
+    try {
+      return await windowsHost.run(winBody(action));
+    } catch (err) {
+      // A failure of the action itself is reported; a failure of the helper falls through to the slow path.
+      if (!windowsHost.broken) throw err;
+    }
+  }
   const cmd = buildCommand(platform, action);
   if (platform === 'linux' && action.type === 'openApp') {
     // gtk-launch needs a .desktop id; fall back to running the binary of the same name.

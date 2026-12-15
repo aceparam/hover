@@ -1,7 +1,7 @@
 import path from 'node:path';
 import { app, BrowserWindow, globalShortcut, ipcMain, Menu, nativeImage, safeStorage, screen, shell, systemPreferences, Tray } from 'electron';
 import { PROVIDERS, type ApprovalDecision, type AppState, type PermissionStatus, type ProviderId, type Settings } from '../shared/types';
-import { inputControlStatus, perform, type InputAction } from './actions/drivers';
+import { inputControlStatus, perform, shutDown, warmUp, type InputAction } from './actions/drivers';
 import { Agent } from './agent';
 import { OAuthError, OpenAIOAuth, signedOut } from './auth/openai-oauth';
 import { captureScreen } from './capture';
@@ -158,9 +158,9 @@ async function releaseFocus(): Promise<void> {
   if (!win || !win.isFocused()) return;
   if (process.platform === 'darwin') app.hide();
   else win.hide();
-  await delay(200);
+  await delay(120);
   win.showInactive();
-  await delay(150);
+  await delay(80);
 }
 
 /** Converts desktop points (DIPs) to what the platform's input API expects. */
@@ -234,6 +234,7 @@ function registerIpc(): void {
     }
     if (typeof patch.launchAtLogin === 'boolean' && app.isPackaged) app.setLoginItemSettings({ openAtLogin: patch.launchAtLogin });
     const saved = store.updateSettings(patch);
+    if (saved.actionsEnabled) warmUp();
     updateTrayMenu();
     return saved;
   });
@@ -370,6 +371,7 @@ if (!app.requestSingleInstanceLock()) {
     });
 
     registerIpc();
+    if (store.getSettings().actionsEnabled) warmUp();
     win = createWindow();
     createTray();
     if (!registerHotkey(store.getSettings().hotkey)) {
@@ -383,7 +385,10 @@ if (!app.requestSingleInstanceLock()) {
   app.on('before-quit', () => {
     quitting = true;
   });
-  app.on('will-quit', () => globalShortcut.unregisterAll());
+  app.on('will-quit', () => {
+    globalShortcut.unregisterAll();
+    shutDown();
+  });
   // Hover lives in the tray; closing the window does not quit it.
   app.on('window-all-closed', () => undefined);
 }
