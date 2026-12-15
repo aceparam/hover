@@ -22,6 +22,9 @@ function friendly(err: unknown): Error {
   if (err instanceof Anthropic.PermissionDeniedError) return new UserFacingError(`Anthropic denied access: ${err.message}`);
   if (err instanceof Anthropic.NotFoundError) return new UserFacingError('That Claude model is not available to this API key. Pick another model.');
   if (err instanceof Anthropic.RateLimitError) return new UserFacingError('Anthropic rate limit reached. Wait a moment and try again.');
+  if (err instanceof Anthropic.BadRequestError && /credit balance/i.test(err.message)) {
+    return new UserFacingError('Your Anthropic API account has no credit. API use is billed separately from a Claude subscription: add credit under Plans & Billing in the Claude Console, then try again.');
+  }
   if (err instanceof Anthropic.APIConnectionError) return new UserFacingError('Could not reach Anthropic. Check your internet connection.');
   if (err instanceof Anthropic.APIError) return new UserFacingError(`Anthropic error${err.status ? ` ${err.status}` : ''}: ${err.message}`);
   return err instanceof Error ? err : new Error(String(err));

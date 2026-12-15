@@ -96,6 +96,13 @@ describe('Anthropic', () => {
     await expect(new AnthropicProvider('bad', server.url).listModels()).rejects.toThrow(/rejected the API key/);
   });
 
+  it('explains an empty API balance', async () => {
+    server = await mockServer(() => ({ status: 400, json: { type: 'error', error: { type: 'invalid_request_error', message: 'Your credit balance is too low to access the Anthropic API. Please go to Plans & Billing to upgrade or purchase credits.' } } }));
+    const session = new AnthropicProvider('k', server.url).createSession('claude-opus-5-5', []);
+    session.addUser('hi');
+    await expect(run(session)).rejects.toThrow(/billed separately from a Claude subscription/);
+  });
+
   it('lists models', async () => {
     server = await mockServer(() => ({ json: { data: [{ id: 'claude-opus-5-5', display_name: 'Claude Opus 5.5', type: 'model', created_at: '2026-01-01T00:00:00Z', max_tokens: 128000 }], has_more: false, first_id: 'a', last_id: 'a' } }));
     expect(await new AnthropicProvider('k', server.url).listModels()).toEqual([{ provider: 'anthropic', id: 'claude-opus-5-5', label: 'Claude Opus 5.5' }]);
@@ -150,6 +157,32 @@ describe('OpenAI', () => {
       { type: 'function_call', call_id: 'call_1' },
       { type: 'function_call_output', call_id: 'call_1', output: [{ type: 'input_text', text: 'Done.' }, { type: 'input_image' }] },
     ]);
+  });
+
+  it('tolerates unknown stream events and a final response with no output, as the plan route sends', async () => {
+    const call = { type: 'function_call', id: 'fc_1', call_id: 'call_1', name: 'open_url', arguments: '{"url":"https://example.com"}', status: 'completed' };
+    const base = { id: 'resp_1', object: 'response', created_at: 1, model: 'm', error: null, incomplete_details: null };
+    server = await mockServer(() => ({
+      sse: [
+        sse('codex.rate_limits', { type: 'codex.rate_limits', plan_type: 'plus' }),
+        sse('response.created', { type: 'response.created', response: { ...base, status: 'in_progress', output: [] } }),
+        sse('response.output_text.delta', { type: 'response.output_text.delta', output_index: 0, content_index: 0, item_id: 'msg_1', delta: 'Opening.' }),
+        sse('response.output_item.done', { type: 'response.output_item.done', output_index: 1, item: call }),
+        sse('response.output_item.done', { type: 'response.output_item.done', output_index: 0, item: msg('Opening.') }),
+        sse('response.some_future_event', { type: 'response.some_future_event' }),
+        sse('response.completed', { type: 'response.completed', response: { ...base, status: 'completed', output: [] } }),
+      ],
+    }));
+    const session = new OpenAIProvider({ method: 'oauth', token: async () => 't' }, server.url).createSession('gpt-x', []);
+    session.addUser('open example');
+    const first = await run(session);
+    expect(first.text).toBe('Opening.');
+    expect(first.result).toEqual({ stop: 'tools', toolCalls: [{ id: 'call_1', name: 'open_url', input: { url: 'https://example.com' } }] });
+
+    session.addToolResults([{ id: 'call_1', name: 'open_url', text: 'Done.' }]);
+    await run(session);
+    // The reply is replayed in order even though it arrived out of order and outside `output`.
+    expect(server.requests[1]!.body.input.slice(1).map((i: any) => i.type)).toEqual(['message', 'function_call', 'function_call_output']);
   });
 
   it('explains plan-usage errors in plain words', async () => {

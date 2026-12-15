@@ -77,25 +77,47 @@ class OpenAISession implements ChatSession {
     const tools = opts.tools.map(
       (t: ToolDef): Responses.FunctionTool => ({ type: 'function', name: t.name, description: t.description, parameters: t.parameters, strict: false }),
     );
-    let response: Responses.Response;
+    let response: Responses.Response | undefined;
+    // Items as they finish, by position: the ChatGPT-plan route can end with an empty `output`.
+    const items = new Map<number, Responses.ResponseOutputItem>();
     for (;;) {
       try {
         // Plan usage requires store:false and stream:true, and its docs use no SDK retries.
         const client = new OpenAI({ apiKey: await this.auth.token(), baseURL: this.baseURL, maxRetries: this.auth.method === 'oauth' ? 0 : 2 });
-        const stream = client.responses.stream(
+        // The raw event stream is read here rather than through the SDK's stream helper:
+        // that helper throws on event types it does not know, and the plan route sends some.
+        const events = await client.responses.create(
           {
             model: this.model,
             instructions: opts.system,
             input: this.input,
             store: false,
+            stream: true,
             ...(tools.length ? { tools } : {}),
             // Without server-side storage, reasoning must be carried in the history itself.
             ...(this.includeReasoning ? { include: ['reasoning.encrypted_content' as const] } : {}),
           },
           { signal: opts.signal },
         );
-        stream.on('response.output_text.delta', (e) => opts.onText(e.delta));
-        response = await stream.finalResponse();
+        for await (const event of events) {
+          switch (event.type) {
+            case 'response.output_text.delta':
+              opts.onText(event.delta);
+              break;
+            case 'response.output_item.done':
+              items.set(event.output_index, event.item);
+              break;
+            case 'response.completed':
+            case 'response.incomplete':
+            case 'response.failed':
+              response = event.response;
+              break;
+            case 'error':
+              throw new UserFacingError((event.code && PLAN_ERRORS[event.code]) || `OpenAI could not complete the reply: ${event.message}`);
+            default:
+              break; // anything else, including event types newer than this app, is not needed
+          }
+        }
         break;
       } catch (err) {
         // Models without reasoning reject the include; retry once without it.
@@ -105,6 +127,11 @@ class OpenAISession implements ChatSession {
         }
         throw friendly(err, this.auth);
       }
+    }
+    if (opts.signal.aborted) throw new Error('aborted');
+    if (!response) throw new UserFacingError('OpenAI ended the reply early. Try again.');
+    if (!response.output?.length && items.size) {
+      response = { ...response, output: [...items.entries()].sort((x, y) => x[0] - y[0]).map(([, item]) => item) } as Responses.Response;
     }
 
     if (response.status === 'failed') {
