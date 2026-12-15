@@ -13,11 +13,11 @@ Hover is an early build (0.1.0).
 
 | Area | State |
 | --- | --- |
-| Linux (X11) | Tested end to end: the real app is driven under a virtual display, including screen capture and typing into another app. |
-| macOS, Windows | Implemented but **not yet run on real hardware**. The mouse and keyboard drivers for both are covered by unit tests of the commands they build, not by execution. Expect to fix things on first run. |
+| Linux (X11), Windows | Tested end to end in CI: the real app is launched and driven, including screen capture and clicking and typing into another program. On Windows this ran on a GitHub Windows Server runner at 100% display scaling, not on a desktop PC, so high-DPI and multi-monitor setups are unverified. |
+| macOS | Implemented but **not yet run on real hardware**. Its mouse and keyboard driver is covered by unit tests of the commands it builds, not by execution. Expect to fix things on first run. |
 | Model providers | Each adapter is tested against a local mock of its API (request format, streaming, tool calls). **None has been run against the live service yet**, because no accounts were available during development. |
 | Sign in with ChatGPT | Implemented from OpenAI's published protocol and tested against a local stand-in for their auth server. Not yet tried against OpenAI. See the note under [Connecting a model](#connecting-a-model). |
-| Installers | Unsigned. Building them works on Linux; the macOS and Windows targets are configured but untested. |
+| Installers | Unsigned. They build for all three systems in the Package workflow, but none has been installed and opened yet. |
 
 ## Run it
 
@@ -36,6 +36,8 @@ On **macOS**, the two features need permission in System Settings → Privacy & 
 - **Accessibility** for Act. macOS will also ask once whether Hover may control "System Events", which is how it types.
 
 When run with `npm start`, macOS lists these permissions under "Electron".
+
+On **Windows**, no setup is needed: Screen and Act work once switched on. Hover controls apps through Windows PowerShell, which is part of Windows. It cannot control windows that run as administrator unless Hover does too. If another app already uses `Alt+Space` (PowerToys Run, for example), Hover picks a free shortcut and shows it on the start screen.
 
 On **Linux**, Act needs an X11 session and `xdotool` (`sudo apt install xdotool`). Wayland does not let apps control other apps, so Act is unavailable there.
 
@@ -88,7 +90,7 @@ npm install --no-save playwright
 xvfb-run -a -s "-screen 0 1280x800x24" npm run e2e
 ```
 
-CI runs type-checking, unit tests and the end-to-end test on every push. The **Package** workflow builds unsigned installers for macOS, Windows and Linux on demand and attaches them to the run. It publishes nothing.
+CI runs type-checking, unit tests and the end-to-end test on Linux, and the unit and end-to-end tests on Windows, on every push. The **Package** workflow builds unsigned installers for macOS, Windows and Linux on demand and attaches them to the run. It publishes nothing.
 
 ### Layout
 
@@ -111,7 +113,8 @@ Acting uses one provider-neutral set of tools (`click`, `type_text`, `press_keys
 
 ## Known limitations
 
-- macOS and Windows input control is unverified on real machines (see Status).
+- macOS input control is unverified on a real machine, and Windows only on a CI runner (see Status).
+- On Windows each action starts a short PowerShell script, so actions take about a second each.
 - Screenshots stay in the conversation for its whole length, so long Screen/Act sessions use more tokens. Start a new chat to reset.
 - One display is captured at a time: the one the pointer is on.
 - No drag-and-drop, and no reading of app contents other than by screenshot.
