@@ -101,7 +101,8 @@ describe('Sign in with ChatGPT', () => {
     expect(a.get('resource')).toBe('https://api.openai.com/v1');
     expect(a.get('scope')).toBe('openid profile email offline_access resource.invoke chatgpt.tokens.use.direct');
     expect(a.get('redirect_uri')).toMatch(/^http:\/\/127\.0\.0\.1:\d+\/auth\/callback$/);
-    expect(a.get('ext_agent_host_id')).toBeTruthy();
+    // The format OpenAI's authorize endpoint accepts; a bare UUID gets invalid_authorize_request.
+    expect(a.get('ext_agent_host_id')).toMatch(/^urn:uuid:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/);
 
     const t = seen.token[0]!;
     expect(t.get('grant_type')).toBe('authorization_code');
@@ -116,10 +117,10 @@ describe('Sign in with ChatGPT', () => {
 
   it('reuses the registration when signing in again', async () => {
     const { oauth, seen } = await setup();
-    const previous: OpenAIOAuthRecord = { clientId: 'oaiapp_saved', hostId: 'host-1', email: 'user@example.com', idToken: 'old-id-token' };
+    const previous: OpenAIOAuthRecord = { clientId: 'oaiapp_saved', hostId: 'urn:uuid:11111111-2222-4333-8444-555555555555', email: 'user@example.com', idToken: 'old-id-token' };
     const record = await oauth.signIn(previous);
     expect(seen.authorize!.get('client_id')).toBe('oaiapp_saved');
-    expect(seen.authorize!.get('ext_agent_host_id')).toBe('host-1');
+    expect(seen.authorize!.get('ext_agent_host_id')).toBe('urn:uuid:11111111-2222-4333-8444-555555555555');
     expect(seen.authorize!.get('agent_name_hint')).toBeNull();
     expect(seen.authorize!.get('id_token_hint')).toBe('old-id-token');
     expect(seen.authorize!.get('login_hint')).toBe('user@example.com');

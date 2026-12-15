@@ -20,6 +20,7 @@ const REGISTRATION_CLIENT_ID = 'dynamic_agent_client';
 const CALLBACK_PATH = '/auth/callback';
 const PREFERRED_PORT = 1455;
 const SIGN_IN_TIMEOUT_MS = 5 * 60_000;
+const HOST_ID = /^urn:uuid:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 /** Refresh errors after which the saved tokens are unusable and the user must sign in again. */
 const TERMINAL_REFRESH_ERRORS = new Set([
@@ -156,7 +157,8 @@ export class OpenAIOAuth {
     const state = randomToken();
     const nonce = randomToken();
     const verifier = randomToken(48);
-    const hostId = previous?.hostId ?? crypto.randomUUID();
+    // OpenAI rejects the request unless the host ID is a UUID URN ("urn:uuid:…"); a bare UUID is refused.
+    const hostId = previous?.hostId && HOST_ID.test(previous.hostId) ? previous.hostId : `urn:uuid:${crypto.randomUUID()}`;
     const requestClientId = previous?.clientId ?? REGISTRATION_CLIENT_ID;
 
     const server = http.createServer();
