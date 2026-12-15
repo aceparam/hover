@@ -2,7 +2,7 @@
 // (https://developers.openai.com/siwc/token-sharing-open-source/sign-in).
 //
 // Authorization code + PKCE over a 127.0.0.1 loopback redirect, opened in the
-// user's own browser. Aloft never sees the user's password. The first sign-in
+// user's own browser. Hover never sees the user's password. The first sign-in
 // registers this install as a client (`dynamic_agent_client`) and OpenAI issues
 // a client ID that is reused afterwards. No client secret is involved.
 
@@ -87,7 +87,7 @@ function listen(server: http.Server, port: number): Promise<number> {
 }
 
 const page = (title: string, body: string) =>
-  `<!doctype html><meta charset="utf-8"><title>Aloft</title><body style="font:16px system-ui;display:grid;place-items:center;height:100vh;margin:0;background:#111;color:#eee"><div style="text-align:center"><h2>${title}</h2><p>${body}</p></div>`;
+  `<!doctype html><meta charset="utf-8"><title>Hover</title><body style="font:16px system-ui;display:grid;place-items:center;height:100vh;margin:0;background:#111;color:#eee"><div style="text-align:center"><h2>${title}</h2><p>${body}</p></div>`;
 
 export class OpenAIOAuth {
   private endpoints: OAuthEndpoints;
@@ -180,13 +180,13 @@ export class OpenAIOAuth {
           }
           // Ignore anything that does not carry our state: only the real redirect may finish the flow.
           if (url.searchParams.get('state') !== state) {
-            res.writeHead(400, { 'Content-Type': 'text/html' }).end(page('Sign-in failed', 'This response did not match the sign-in Aloft started.'));
+            res.writeHead(400, { 'Content-Type': 'text/html' }).end(page('Sign-in failed', 'This response did not match the sign-in Hover started.'));
             return;
           }
           const failed = url.searchParams.get('error');
           res
             .writeHead(200, { 'Content-Type': 'text/html' })
-            .end(failed ? page('Sign-in was not completed', 'You can close this tab and try again from Aloft.') : page('Signed in', 'You can close this tab and return to Aloft.'));
+            .end(failed ? page('Sign-in was not completed', 'You can close this tab and try again from Hover.') : page('Signed in', 'You can close this tab and return to Hover.'));
           clearTimeout(timer);
           resolve(url.searchParams);
         });
@@ -203,7 +203,7 @@ export class OpenAIOAuth {
           code_challenge_method: 'S256',
           code_challenge: challengeFor(verifier),
         });
-        if (!previous?.clientId) query.set('agent_name_hint', 'Aloft');
+        if (!previous?.clientId) query.set('agent_name_hint', 'Hover');
         if (previous?.idToken) query.set('id_token_hint', previous.idToken);
         if (previous?.email) query.set('login_hint', previous.email);
         Promise.resolve(this.deps.openUrl(`${this.endpoints.authorize}?${query}`)).catch(reject);
@@ -238,7 +238,7 @@ export class OpenAIOAuth {
       const scopes = (tokens.scope ?? callback.get('scope') ?? '').split(/\s+/).filter(Boolean);
       if (!scopes.includes(PLAN_SCOPE)) {
         throw new OAuthError(
-          'You signed in, but did not allow Aloft to use your ChatGPT plan. Sign in again and allow plan usage, or add an OpenAI API key instead.',
+          'You signed in, but did not allow Hover to use your ChatGPT plan. Sign in again and allow plan usage, or add an OpenAI API key instead.',
           'plan_scope_missing',
         );
       }

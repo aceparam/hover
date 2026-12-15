@@ -1,13 +1,13 @@
 import DOMPurify from 'dompurify';
 import { marked } from 'marked';
-import { PROVIDERS, type AloftApi, type AppState, type ChatEvent, type ConnectionStatus, type ModelInfo, type PermissionStatus, type ProviderId, type TranscriptItem } from '../shared/types';
+import { PROVIDERS, type HoverApi, type AppState, type ChatEvent, type ConnectionStatus, type ModelInfo, type PermissionStatus, type ProviderId, type TranscriptItem } from '../shared/types';
 
 declare global {
   interface Window {
-    aloft: AloftApi;
+    hover: HoverApi;
   }
 }
-const api = window.aloft;
+const api = window.hover;
 
 // ---------- tiny DOM helper ----------
 
@@ -107,7 +107,7 @@ function renderHeader(): HTMLElement {
   return h(
     'header',
     {},
-    h('div', { class: 'brand' }, h('span', { class: 'brand-dot' }), 'Aloft'),
+    h('div', { class: 'brand' }, h('span', { class: 'brand-dot' }), 'Hover'),
     h(
       'button',
       {
@@ -134,9 +134,9 @@ function renderChat(): HTMLElement {
       h(
         'div',
         { class: 'empty' },
-        h('h2', {}, none ? 'Welcome to Aloft' : 'What can I help with?'),
-        h('p', {}, none ? 'Connect Claude, GPT or Gemini with your own account to get started.' : 'Ask anything. Turn on Screen to let Aloft see what you are looking at, and Act to let it work in your apps.'),
-        none ? h('button', { class: 'btn primary', onClick: openSettings }, 'Connect a model') : h('p', {}, 'Press ', h('kbd', {}, state.settings.hotkey.replace(/\+/g, ' + ')), ' anywhere to show or hide Aloft.'),
+        h('h2', {}, none ? 'Welcome to Hover' : 'What can I help with?'),
+        h('p', {}, none ? 'Connect Claude, GPT or Gemini with your own account to get started.' : 'Ask anything. Turn on Screen to let Hover see what you are looking at, and Act to let it work in your apps.'),
+        none ? h('button', { class: 'btn primary', onClick: openSettings }, 'Connect a model') : h('p', {}, 'Press ', h('kbd', {}, state.settings.hotkey.replace(/\+/g, ' + ')), ' anywhere to show or hide Hover.'),
       ),
     );
   } else {
@@ -206,7 +206,7 @@ function renderComposer(): HTMLElement {
   inputEl = h('textarea', {
     id: 'input',
     rows: '1',
-    placeholder: state.settings.model ? 'Ask Aloft…' : 'Connect a model to start',
+    placeholder: state.settings.model ? 'Ask Hover…' : 'Connect a model to start',
     onInput: () => {
       draft = inputEl!.value;
       autosize();
@@ -236,8 +236,8 @@ function renderComposer(): HTMLElement {
       h(
         'div',
         { class: 'composer-row' },
-        toggle('toggle-screen', 'Screen', s.screenAccess ? 'Aloft sees your screen with each message. Click to turn off.' : 'Let Aloft see your screen with each message', s.screenAccess, 'eye', () => setSetting({ screenAccess: !s.screenAccess })),
-        toggle('toggle-act', 'Act', s.actionsEnabled ? 'Aloft can click and type in your apps, asking first. Click to turn off.' : 'Let Aloft click and type in your apps (it asks first)', s.actionsEnabled, 'pointer', () => setSetting({ actionsEnabled: !s.actionsEnabled })),
+        toggle('toggle-screen', 'Screen', s.screenAccess ? 'Hover sees your screen with each message. Click to turn off.' : 'Let Hover see your screen with each message', s.screenAccess, 'eye', () => setSetting({ screenAccess: !s.screenAccess })),
+        toggle('toggle-act', 'Act', s.actionsEnabled ? 'Hover can click and type in your apps, asking first. Click to turn off.' : 'Let Hover click and type in your apps (it asks first)', s.actionsEnabled, 'pointer', () => setSetting({ actionsEnabled: !s.actionsEnabled })),
         h('div', { class: 'spacer' }),
         sendBtn,
       ),
@@ -426,7 +426,7 @@ function providerCard(provider: ProviderId): HTMLElement {
     );
   } else if (provider === 'openai') {
     card.append(
-      h('p', {}, 'Use your ChatGPT plan through OpenAI’s own sign-in. It opens in your browser; Aloft never sees your password.'),
+      h('p', {}, 'Use your ChatGPT plan through OpenAI’s own sign-in. It opens in your browser; Hover never sees your password.'),
       h(
         'div',
         { class: 'row' },
@@ -482,14 +482,14 @@ function permissionCards(): HTMLElement[] {
         'div',
         { class: 'card' },
         h('div', { class: 'card-head' }, h('strong', {}, 'Screen Recording'), h('span', { class: `badge ${p.screen === 'granted' ? '' : 'warn'}` }, p.screen === 'granted' ? 'Allowed' : 'Not allowed')),
-        h('p', {}, 'Needed for Screen. macOS asks you to restart Aloft after allowing it.'),
+        h('p', {}, 'Needed for Screen. macOS asks you to restart Hover after allowing it.'),
         p.screen === 'granted' ? null : h('div', { class: 'row' }, h('button', { class: 'btn', onClick: request('screen') }, 'Open System Settings'), recheck()),
       ),
       h(
         'div',
         { class: 'card' },
         h('div', { class: 'card-head' }, h('strong', {}, 'Accessibility'), h('span', { class: `badge ${p.accessibility ? '' : 'warn'}` }, p.accessibility ? 'Allowed' : 'Not allowed')),
-        h('p', {}, 'Needed for Act, so Aloft can click and type in other apps.'),
+        h('p', {}, 'Needed for Act, so Hover can click and type in other apps.'),
         p.accessibility ? null : h('div', { class: 'row' }, h('button', { class: 'btn', onClick: request('accessibility') }, 'Open System Settings'), recheck()),
       ),
     );
@@ -499,7 +499,7 @@ function permissionCards(): HTMLElement[] {
         'div',
         { class: 'card' },
         h('div', { class: 'card-head' }, h('strong', {}, 'Controlling apps'), h('span', { class: `badge ${p.inputControl ? '' : 'warn'}` }, p.inputControl ? 'Available' : 'Unavailable')),
-        h('p', {}, p.inputControlNote ?? 'Aloft can see the screen and control apps on this computer when you turn on Screen and Act.'),
+        h('p', {}, p.inputControlNote ?? 'Hover can see the screen and control apps on this computer when you turn on Screen and Act.'),
         p.inputControl ? null : h('div', { class: 'row' }, recheck()),
       ),
     );
@@ -515,7 +515,7 @@ function renderSettings(): HTMLElement {
     'section',
     { class: 'sheet', id: 'settings' },
     h('h3', {}, 'Models'),
-    state.credentialsPersistent ? null : h('div', { class: 'card' }, h('p', {}, 'This computer has no system keychain available, so Aloft keeps keys and sign-ins in memory only. You will need to connect again after quitting.')),
+    state.credentialsPersistent ? null : h('div', { class: 'card' }, h('p', {}, 'This computer has no system keychain available, so Hover keeps keys and sign-ins in memory only. You will need to connect again after quitting.')),
     providerCard('anthropic'),
     providerCard('openai'),
     providerCard('google'),
@@ -559,10 +559,10 @@ function renderSettings(): HTMLElement {
           box.checked = s.launchAtLogin;
           return box;
         })(),
-        h('span', {}, h('strong', {}, 'Open Aloft when I log in')),
+        h('span', {}, h('strong', {}, 'Open Hover when I log in')),
       ),
     ),
-    h('div', { class: 'sheet-foot' }, h('span', {}, `Aloft ${state.version}`), h('button', { class: 'btn danger', onClick: () => api.quit() }, 'Quit Aloft')),
+    h('div', { class: 'sheet-foot' }, h('span', {}, `Hover ${state.version}`), h('button', { class: 'btn danger', onClick: () => api.quit() }, 'Quit Hover')),
   );
   return sheet;
 }
@@ -657,7 +657,7 @@ document.addEventListener('mousedown', (e) => {
     render();
   }
 });
-// Links in replies open in the user's browser, never inside Aloft.
+// Links in replies open in the user's browser, never inside Hover.
 document.addEventListener('click', (e) => {
   const link = (e.target as HTMLElement).closest('a');
   if (link) {

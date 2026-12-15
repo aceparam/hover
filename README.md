@@ -1,6 +1,6 @@
-# Aloft
+# Hover
 
-A floating AI assistant for your desktop. Aloft sits over whatever app you are using, can see your screen when you allow it, and can act in your apps when you allow that too. It works with Claude, GPT and Gemini models through your own account.
+A floating AI assistant for your desktop. Hover sits over whatever app you are using, can see your screen when you allow it, and can act in your apps when you allow that too. It works with Claude, GPT and Gemini models through your own account.
 
 - **Floats over any app.** A small always-on-top panel, summoned with `Alt+Space` (configurable) from anywhere, including over full-screen apps on macOS.
 - **Sees the screen only when you say so.** Turn on **Screen** and each message carries a screenshot of the display you are working on. Off by default.
@@ -9,7 +9,7 @@ A floating AI assistant for your desktop. Aloft sits over whatever app you are u
 
 ## Status
 
-Aloft is an early build (0.1.0).
+Hover is an early build (0.1.0).
 
 | Area | State |
 | --- | --- |
@@ -30,10 +30,10 @@ npm start
 
 The panel appears at the top right of the screen and a tray / menu-bar icon is added. Press `Alt+Space` to show or hide it, and `Esc` to hide it.
 
-On **macOS**, the two features need permission in System Settings → Privacy & Security (Settings in Aloft links to both):
+On **macOS**, the two features need permission in System Settings → Privacy & Security (Settings in Hover links to both):
 
 - **Screen & System Audio Recording** for Screen
-- **Accessibility** for Act. macOS will also ask once whether Aloft may control "System Events", which is how it types.
+- **Accessibility** for Act. macOS will also ask once whether Hover may control "System Events", which is how it types.
 
 When run with `npm start`, macOS lists these permissions under "Electron".
 
@@ -45,19 +45,19 @@ Open Settings (the gear) and connect at least one provider. Each provider is con
 
 | Provider | How it connects | Why |
 | --- | --- | --- |
-| **OpenAI (GPT)** | **Sign in with ChatGPT**, or an API key | OpenAI lets users bring their ChatGPT plan to other apps through its own sign-in. Aloft opens OpenAI's page in your browser and never sees your password. |
+| **OpenAI (GPT)** | **Sign in with ChatGPT**, or an API key | OpenAI lets users bring their ChatGPT plan to other apps through its own sign-in. Hover opens OpenAI's page in your browser and never sees your password. |
 | **Anthropic (Claude)** | API key from the [Claude Console](https://platform.claude.com/settings/keys) | Anthropic [does not permit](https://code.claude.com/docs/en/legal-and-compliance) third-party apps to offer Claude subscription sign-in or to route requests through Free, Pro or Max plan credentials. API keys are the supported route. |
 | **Google (Gemini)** | API key from [Google AI Studio](https://aistudio.google.com/apikey) | Google has no sign-in that brings a Gemini subscription into another app. Its [OAuth option for the Gemini API](https://ai.google.dev/gemini-api/docs/oauth) bills the app developer's own cloud project and is limited to listed test users, so it would not be "your" account. AI Studio keys have a free tier. |
 
 API keys are billed per use by the provider, separately from any chat subscription.
 
-**About Sign in with ChatGPT.** Aloft uses the flow OpenAI documents for [open-source clients](https://developers.openai.com/siwc/token-sharing-open-source/sign-in): the first sign-in registers this install and OpenAI issues it a client ID, with no secret embedded in the app. OpenAI [says](https://developers.openai.com/siwc/quickstart) plan usage is available to "all open-source partners and selected private clients". This repository is currently private, and whether OpenAI accepts registrations from an app that is not yet public is not documented, so the first real sign-in may be refused. If it is, the options are to make the project open source or to [request a client ID](https://developers.openai.com/siwc/request-client-id) from OpenAI. The API-key route works either way.
+**About Sign in with ChatGPT.** Hover uses the flow OpenAI documents for [open-source clients](https://developers.openai.com/siwc/token-sharing-open-source/sign-in): the first sign-in registers this install and OpenAI issues it a client ID, with no secret embedded in the app. OpenAI [says](https://developers.openai.com/siwc/quickstart) plan usage is available to "all open-source partners and selected private clients". This repository is currently private, and whether OpenAI accepts registrations from an app that is not yet public is not documented, so the first real sign-in may be refused. If it is, the options are to make the project open source or to [request a client ID](https://developers.openai.com/siwc/request-client-id) from OpenAI. The API-key route works either way.
 
 ## Privacy and safety
 
 - **Nothing is seen or done by default.** Screen and Act are separate switches, both off until you turn them on, and both shown as highlighted pills while on.
-- **Screenshots go only to the provider you chose**, as part of the request, straight from your computer. Aloft has no server of its own and collects nothing.
-- **Aloft keeps itself out of the picture.** Its window is excluded from screenshots and screen shares on macOS and Windows, and hidden for the instant of capture on Linux.
+- **Screenshots go only to the provider you chose**, as part of the request, straight from your computer. Hover has no server of its own and collects nothing.
+- **Hover keeps itself out of the picture.** Its window is excluded from screenshots and screen shares on macOS and Windows, and hidden for the instant of capture on Linux.
 - **Actions need approval.** Each one shows what it will do ("Click at (512, 300)", "Type “…”", "Open https://…"). You can allow once, allow everything for the current chat, or decline. Stop cancels at any time. "Allow all" ends when you start a new chat.
 - **On-screen text is treated as content, not commands.** The model is told that web pages, documents and messages on screen are data. This lowers the risk that a malicious page steers the assistant, but it does not remove it. The approval step is the real safeguard, so read approvals when browsing untrusted content, and be careful with "Allow all".
 - **Model output is validated before anything runs.** Only tools that were offered in that turn can run, inputs are checked against their schema, links must be `http(s)`, and typed text is always passed to the operating system as data.
@@ -122,7 +122,7 @@ Acting uses one provider-neutral set of tools (`click`, `type_text`, `press_keys
 
 These were deliberately not made during the initial build:
 
-- **Making the repository public**, and with it whether Aloft is open source. This also bears on Sign in with ChatGPT, above.
+- **Making the repository public**, and with it whether Hover is open source. This also bears on Sign in with ChatGPT, above.
 - **The licence.** There is no licence file yet, so all rights are reserved by default.
 - **Code signing and notarization** (an Apple Developer ID and a Windows certificate are paid). Needed for installers that open without warnings and keep their permissions across updates.
 - **A domain or website**, and anything else that costs money.

@@ -108,7 +108,7 @@ describe('input drivers', () => {
 describe('store', () => {
   const box = { available: async () => true, encrypt: async (s: string) => Buffer.from(s).reverse(), decrypt: async (b: Buffer) => Buffer.from(b).reverse().toString() };
   it('persists settings and keeps credentials out of plain text', async () => {
-    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'aloft-store-'));
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'hover-store-'));
     const store = await Store.open(dir, box);
     store.updateSettings({ screenAccess: true, bogus: 1 } as never);
     await store.setApiKey('anthropic', 'sk-ant-secret-value');
@@ -130,14 +130,14 @@ describe('store', () => {
     expect((await Store.open(dir, box)).getApiKey('anthropic')).toBeUndefined();
   });
   it('never writes credentials when there is no keychain', async () => {
-    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'aloft-store-'));
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'hover-store-'));
     const store = await Store.open(dir, { ...box, available: async () => false });
     await store.setApiKey('google', 'AIza-secret');
     expect(store.getApiKey('google')).toBe('AIza-secret');
     expect(fs.existsSync(path.join(dir, 'credentials.bin'))).toBe(false);
   });
   it('defaults to seeing and doing nothing', async () => {
-    const s = (await Store.open(fs.mkdtempSync(path.join(os.tmpdir(), 'aloft-store-')), box)).getSettings();
+    const s = (await Store.open(fs.mkdtempSync(path.join(os.tmpdir(), 'hover-store-')), box)).getSettings();
     expect(s.screenAccess).toBe(false);
     expect(s.actionsEnabled).toBe(false);
   });

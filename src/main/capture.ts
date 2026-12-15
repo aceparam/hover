@@ -11,7 +11,7 @@ const delay = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
 /**
  * Captures the display the cursor is on, already scaled to the size sent to the
- * model. Aloft's own window is excluded: on macOS and Windows through content
+ * model. Hover's own window is excluded: on macOS and Windows through content
  * protection, on Linux by hiding it for the moment of the capture.
  */
 export async function captureScreen(win: BrowserWindow | null): Promise<Capture> {
@@ -44,7 +44,7 @@ export async function captureScreen(win: BrowserWindow | null): Promise<Capture>
 
 function screenPermissionHelp(): string {
   if (process.platform === 'darwin' && systemPreferences.getMediaAccessStatus('screen') !== 'granted') {
-    return 'Aloft cannot see the screen yet. Allow it in System Settings → Privacy & Security → Screen & System Audio Recording, then try again.';
+    return 'Hover cannot see the screen yet. Allow it in System Settings → Privacy & Security → Screen & System Audio Recording, then try again.';
   }
-  return 'Aloft could not capture the screen.';
+  return 'Hover could not capture the screen.';
 }

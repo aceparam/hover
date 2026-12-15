@@ -88,7 +88,7 @@ function macCommand(a: InputAction): Command {
 
 const PS_PRELUDE = `Add-Type @"
 using System; using System.Runtime.InteropServices;
-public static class AloftInput {
+public static class HoverInput {
   [DllImport("user32.dll")] public static extern bool SetProcessDPIAware();
   [DllImport("user32.dll")] public static extern bool SetCursorPos(int x, int y);
   [DllImport("user32.dll")] public static extern void mouse_event(uint f, uint dx, uint dy, int data, UIntPtr extra);
@@ -96,7 +96,7 @@ public static class AloftInput {
   [DllImport("user32.dll")] public static extern short VkKeyScan(char ch);
 }
 "@
-[AloftInput]::SetProcessDPIAware() | Out-Null
+[HoverInput]::SetProcessDPIAware() | Out-Null
 `;
 
 const WIN_VK: Record<string, number> = {
@@ -125,23 +125,23 @@ function winScript(a: InputAction): string {
   switch (a.type) {
     case 'click': {
       const [down, up] = a.button === 'right' ? [0x08, 0x10] : [0x02, 0x04];
-      const one = `[AloftInput]::mouse_event(${down},0,0,0,[UIntPtr]::Zero); [AloftInput]::mouse_event(${up},0,0,0,[UIntPtr]::Zero); Start-Sleep -Milliseconds 60\n`;
-      return `${PS_PRELUDE}[AloftInput]::SetCursorPos(${a.x},${a.y}) | Out-Null; Start-Sleep -Milliseconds 50\n${one.repeat(a.count)}`;
+      const one = `[HoverInput]::mouse_event(${down},0,0,0,[UIntPtr]::Zero); [HoverInput]::mouse_event(${up},0,0,0,[UIntPtr]::Zero); Start-Sleep -Milliseconds 60\n`;
+      return `${PS_PRELUDE}[HoverInput]::SetCursorPos(${a.x},${a.y}) | Out-Null; Start-Sleep -Milliseconds 50\n${one.repeat(a.count)}`;
     }
     case 'scroll': {
       const horizontal = a.direction === 'left' || a.direction === 'right';
       const sign = a.direction === 'up' || a.direction === 'right' ? 1 : -1;
-      return `${PS_PRELUDE}[AloftInput]::SetCursorPos(${a.x},${a.y}) | Out-Null; Start-Sleep -Milliseconds 50\n[AloftInput]::mouse_event(${horizontal ? 0x1000 : 0x0800},0,0,${sign * 120 * a.amount},[UIntPtr]::Zero)\n`;
+      return `${PS_PRELUDE}[HoverInput]::SetCursorPos(${a.x},${a.y}) | Out-Null; Start-Sleep -Milliseconds 50\n[HoverInput]::mouse_event(${horizontal ? 0x1000 : 0x0800},0,0,${sign * 120 * a.amount},[UIntPtr]::Zero)\n`;
     }
     case 'type':
       return `Add-Type -AssemblyName System.Windows.Forms\n[System.Windows.Forms.SendKeys]::SendWait(${psQuote(sendKeysEscape(a.text))})\n`;
     case 'keys': {
       const named = WIN_VK[a.combo.key];
-      const vk = named !== undefined ? String(named) : `([AloftInput]::VkKeyScan([char]${a.combo.key.codePointAt(0)}) -band 0xFF)`;
+      const vk = named !== undefined ? String(named) : `([HoverInput]::VkKeyScan([char]${a.combo.key.codePointAt(0)}) -band 0xFF)`;
       const mods = a.combo.modifiers.map((m) => WIN_MODIFIER_VK[m]);
-      const downs = mods.map((m) => `[AloftInput]::keybd_event(${m},0,0,[UIntPtr]::Zero)`);
-      const ups = [...mods].reverse().map((m) => `[AloftInput]::keybd_event(${m},0,2,[UIntPtr]::Zero)`);
-      return `${PS_PRELUDE}$vk = [byte]${vk}\n${[...downs, '[AloftInput]::keybd_event($vk,0,0,[UIntPtr]::Zero)', '[AloftInput]::keybd_event($vk,0,2,[UIntPtr]::Zero)', ...ups].join('\n')}\n`;
+      const downs = mods.map((m) => `[HoverInput]::keybd_event(${m},0,0,[UIntPtr]::Zero)`);
+      const ups = [...mods].reverse().map((m) => `[HoverInput]::keybd_event(${m},0,2,[UIntPtr]::Zero)`);
+      return `${PS_PRELUDE}$vk = [byte]${vk}\n${[...downs, '[HoverInput]::keybd_event($vk,0,0,[UIntPtr]::Zero)', '[HoverInput]::keybd_event($vk,0,2,[UIntPtr]::Zero)', ...ups].join('\n')}\n`;
     }
     case 'openApp':
       return `Start-Process -FilePath ${psQuote(a.name)}\n`;
@@ -223,6 +223,6 @@ export async function inputControlStatus(platform: NodeJS.Platform = process.pla
     await run({ file: 'xdotool', args: ['version'] }, 3000);
     return { ok: true };
   } catch {
-    return { ok: false, note: 'Install xdotool to let Aloft control apps (e.g. sudo apt install xdotool).' };
+    return { ok: false, note: 'Install xdotool to let Hover control apps (e.g. sudo apt install xdotool).' };
   }
 }

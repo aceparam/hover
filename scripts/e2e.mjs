@@ -16,14 +16,14 @@ const require = createRequire(import.meta.url);
 const { _electron: electron } = require('playwright');
 const electronPath = require('electron');
 
-const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'aloft-e2e-'));
-const shots = process.env.ALOFT_E2E_SHOTS;
+const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'hover-e2e-'));
+const shots = process.env.HOVER_E2E_SHOTS;
 if (shots) fs.mkdirSync(shots, { recursive: true });
 
 const app = await electron.launch({
   executablePath: electronPath,
   args: ['.', '--no-sandbox'],
-  env: { ...process.env, ALOFT_E2E: '1', ALOFT_E2E_FAKE: '1', ALOFT_USER_DATA: path.join(tmp, 'data') },
+  env: { ...process.env, HOVER_E2E: '1', HOVER_E2E_FAKE: '1', HOVER_USER_DATA: path.join(tmp, 'data') },
 });
 let failed = false;
 try {
@@ -79,13 +79,13 @@ try {
       await lastAssistant().filter({ hasText: 'Not done: The user declined this action.' }).waitFor();
       step('declined action is reported to the model and not performed');
 
-      await send('type hello-aloft at 200,150');
+      await send('type hello-hover at 200,150');
       await page.locator('.tool.pending').waitFor();
       await page.click('.approve .btn:has-text("Allow all in this chat")');
       await lastAssistant().filter({ hasText: 'Typed it. Saw result screenshot: yes.' }).waitFor({ timeout: 20_000 });
       await shot('3-acted');
       await new Promise((r) => setTimeout(r, 300));
-      assert.equal(fs.readFileSync(out, 'utf8'), 'hello-aloft\n');
+      assert.equal(fs.readFileSync(out, 'utf8'), 'hello-hover\n');
       step('approved actions really click, type and press keys in another app');
     } finally {
       term.kill();

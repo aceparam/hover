@@ -10,8 +10,8 @@ import { ProviderRegistry } from './providers';
 import { UserFacingError } from './providers/types';
 import { Store } from './store';
 
-const E2E = !app.isPackaged && process.env.ALOFT_E2E === '1';
-if (E2E && process.env.ALOFT_USER_DATA) app.setPath('userData', process.env.ALOFT_USER_DATA);
+const E2E = !app.isPackaged && process.env.HOVER_E2E === '1';
+if (E2E && process.env.HOVER_USER_DATA) app.setPath('userData', process.env.HOVER_USER_DATA);
 
 const WIDTH = 440;
 const HEIGHT = 640;
@@ -69,7 +69,7 @@ function createWindow(): BrowserWindow {
   });
   w.setAlwaysOnTop(true, 'floating');
   w.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true });
-  // Keep Aloft itself out of screenshots and screen shares (macOS and Windows).
+  // Keep Hover itself out of screenshots and screen shares (macOS and Windows).
   w.setContentProtection(true);
 
   // The window only ever shows the bundled UI: no navigation, no new windows.
@@ -98,7 +98,7 @@ function showWindow(): void {
   if (screen.getDisplayMatching(win.getBounds()).id !== cursorDisplay.id) win.setPosition(...(Object.values(defaultPosition()) as [number, number]));
   win.show();
   win.focus();
-  win.webContents.send('aloft:shown');
+  win.webContents.send('hover:shown');
 }
 
 function toggleWindow(): void {
@@ -120,19 +120,19 @@ function registerHotkey(accelerator: string): boolean {
 function createTray(): void {
   const image = nativeImage.createFromPath(asset(process.platform === 'darwin' ? 'trayTemplate.png' : 'tray.png'));
   tray = new Tray(image);
-  tray.setToolTip('Aloft');
+  tray.setToolTip('Hover');
   tray.setContextMenu(
     Menu.buildFromTemplate([
-      { label: 'Show Aloft', click: showWindow },
+      { label: 'Show Hover', click: showWindow },
       { label: 'New chat', click: () => (agent.newChat(), showWindow()) },
       { type: 'separator' },
-      { label: 'Quit Aloft', click: () => app.quit() },
+      { label: 'Quit Hover', click: () => app.quit() },
     ]),
   );
   tray.on('click', toggleWindow);
 }
 
-/** Hands keyboard focus back to the app the user was in, keeping Aloft visible but inert. */
+/** Hands keyboard focus back to the app the user was in, keeping Hover visible but inert. */
 async function releaseFocus(): Promise<void> {
   if (!win || !win.isFocused()) return;
   if (process.platform === 'darwin') app.hide();
@@ -155,9 +155,9 @@ function toDevice(action: InputAction): InputAction {
 
 async function performAction(action: InputAction): Promise<void> {
   if (process.platform === 'darwin' && action.type !== 'openApp' && !systemPreferences.isTrustedAccessibilityClient(false)) {
-    throw new Error('Aloft is not allowed to control this Mac yet. The user needs to enable it in System Settings → Privacy & Security → Accessibility.');
+    throw new Error('Hover is not allowed to control this Mac yet. The user needs to enable it in System Settings → Privacy & Security → Accessibility.');
   }
-  // Let clicks pass through Aloft's own window if it happens to cover the target.
+  // Let clicks pass through Hover's own window if it happens to cover the target.
   const passthrough = (action.type === 'click' || action.type === 'scroll') && win !== null && !win.isDestroyed();
   if (passthrough) win!.setIgnoreMouseEvents(true);
   try {
@@ -194,8 +194,8 @@ const isProvider = (v: unknown): v is ProviderId => typeof v === 'string' && v i
 
 function registerIpc(): void {
   const handle = (channel: string, fn: (...args: any[]) => unknown) =>
-    ipcMain.handle(`aloft:${channel}`, (event, ...args) => {
-      // Only Aloft's own window may call into the main process.
+    ipcMain.handle(`hover:${channel}`, (event, ...args) => {
+      // Only Hover's own window may call into the main process.
       if (!win || event.sender !== win.webContents) throw new Error('forbidden');
       return fn(...args);
     });
@@ -260,7 +260,7 @@ function registerIpc(): void {
     let note: string | undefined;
     const record = store.getOpenAIOAuth();
     if (provider === 'openai' && record?.refreshToken) {
-      if (!(await oauth.revoke(record))) note = 'Signed out here, but OpenAI did not confirm it. You can also disconnect Aloft in ChatGPT Settings.';
+      if (!(await oauth.revoke(record))) note = 'Signed out here, but OpenAI did not confirm it. You can also disconnect Hover in ChatGPT Settings.';
       await store.setOpenAIOAuth(signedOut(record));
     } else {
       await store.setApiKey(provider, undefined);
@@ -287,7 +287,7 @@ function registerIpc(): void {
         systemPreferences.isTrustedAccessibilityClient(true);
         void shell.openExternal('x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility');
       } else if (kind === 'screen') {
-        // The first capture attempt makes macOS list Aloft under Screen Recording.
+        // The first capture attempt makes macOS list Hover under Screen Recording.
         await captureScreen(win).catch(() => undefined);
         void shell.openExternal('x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture');
       }
@@ -318,13 +318,13 @@ if (!app.requestSingleInstanceLock()) {
     });
     oauth = new OpenAIOAuth({ openUrl: (url) => shell.openExternal(url) });
     registry = new ProviderRegistry(store, oauth);
-    if (E2E && process.env.ALOFT_E2E_FAKE === '1') registry.override(new FakeProvider());
+    if (E2E && process.env.HOVER_E2E_FAKE === '1') registry.override(new FakeProvider());
 
     agent = new Agent({
       getSettings: () => store.getSettings(),
       getProvider: (id) => registry.get(id),
       emit: (event) => {
-        if (win && !win.isDestroyed()) win.webContents.send('aloft:chat', event);
+        if (win && !win.isDestroyed()) win.webContents.send('hover:chat', event);
         // An approval is waiting on the user: make sure they can see it.
         if (event.type === 'approval-request' && win && !win.isVisible()) win.showInactive();
       },
@@ -346,6 +346,6 @@ if (!app.requestSingleInstanceLock()) {
     quitting = true;
   });
   app.on('will-quit', () => globalShortcut.unregisterAll());
-  // Aloft lives in the tray; closing the window does not quit it.
+  // Hover lives in the tray; closing the window does not quit it.
   app.on('window-all-closed', () => undefined);
 }

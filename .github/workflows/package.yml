@@ -28,7 +28,7 @@ jobs:
           CSC_IDENTITY_AUTO_DISCOVERY: 'false'
       - uses: actions/upload-artifact@v4
         with:
-          name: aloft-${{ matrix.os }}
+          name: hover-${{ matrix.os }}
           path: |
             release/*.dmg
             release/*.zip

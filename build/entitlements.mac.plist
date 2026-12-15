@@ -5,7 +5,7 @@
     <!-- Required by Electron's V8 under the hardened runtime. -->
     <key>com.apple.security.cs.allow-jit</key>
     <true/>
-    <!-- Lets Aloft ask System Events to type and press keys (the user is prompted by macOS). -->
+    <!-- Lets Hover ask System Events to type and press keys (the user is prompted by macOS). -->
     <key>com.apple.security.automation.apple-events</key>
     <true/>
   </dict>

@@ -1,4 +1,4 @@
-// A scripted provider used only by the end-to-end test (ALOFT_E2E_FAKE=1 in an
+// A scripted provider used only by the end-to-end test (HOVER_E2E_FAKE=1 in an
 // unpackaged build). It lets the whole app — window, IPC, agent loop, approvals,
 // real screen capture and real input control — run without any account.
 

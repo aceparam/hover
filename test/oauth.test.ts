@@ -95,7 +95,7 @@ describe('Sign in with ChatGPT', () => {
 
     const a = seen.authorize!;
     expect(a.get('client_id')).toBe('dynamic_agent_client');
-    expect(a.get('agent_name_hint')).toBe('Aloft');
+    expect(a.get('agent_name_hint')).toBe('Hover');
     expect(a.get('response_type')).toBe('code');
     expect(a.get('code_challenge_method')).toBe('S256');
     expect(a.get('resource')).toBe('https://api.openai.com/v1');

@@ -26,7 +26,7 @@ const PLATFORM_NAMES: Partial<Record<NodeJS.Platform, string>> = { darwin: 'macO
 
 export function systemPrompt(platform: NodeJS.Platform, opts: { screen: boolean; actions: boolean }): string {
   const lines = [
-    `You are Aloft, an assistant that floats over the user's desktop on ${PLATFORM_NAMES[platform] ?? platform}. Be direct and brief: the window is small, so lead with the answer and skip preamble.`,
+    `You are Hover, an assistant that floats over the user's desktop on ${PLATFORM_NAMES[platform] ?? platform}. Be direct and brief: the window is small, so lead with the answer and skip preamble.`,
   ];
   if (opts.screen) {
     lines.push(
@@ -145,7 +145,7 @@ export class Agent {
           this.lastFrame = shot.frame;
         } catch (err) {
           screenOn = false;
-          this.push({ kind: 'error', id: crypto.randomUUID(), text: err instanceof UserFacingError ? err.message : 'Aloft could not capture the screen; continuing without it.' });
+          this.push({ kind: 'error', id: crypto.randomUUID(), text: err instanceof UserFacingError ? err.message : 'Hover could not capture the screen; continuing without it.' });
         }
       }
 

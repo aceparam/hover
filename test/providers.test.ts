@@ -1,5 +1,5 @@
 // Each provider adapter is run against a local mock of its API. These tests pin
-// down the wire format Aloft sends (auth, model, tools, images, replayed
+// down the wire format Hover sends (auth, model, tools, images, replayed
 // history) and that streamed replies and tool calls are read correctly.
 import { afterEach, describe, expect, it } from 'vitest';
 import { availableTools } from '../src/main/actions/tools';

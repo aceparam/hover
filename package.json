@@ -1,10 +1,10 @@
 {
-  "name": "aloft",
-  "productName": "Aloft",
+  "name": "hover",
+  "productName": "Hover",
   "version": "0.1.0",
   "private": true,
   "description": "A floating AI assistant that sits over any app, can see your screen when you allow it, and can act in your apps.",
-  "author": "Aloft contributors",
+  "author": "Hover contributors",
   "main": "dist/main/index.js",
   "scripts": {
     "build": "node scripts/build.mjs",
@@ -33,8 +33,8 @@
     "vitest": "^5.1.2"
   },
   "build": {
-    "appId": "io.github.aceparam.aloft",
-    "productName": "Aloft",
+    "appId": "io.github.aceparam.hover",
+    "productName": "Hover",
     "directories": {
       "output": "release",
       "buildResources": "build"
@@ -58,7 +58,7 @@
       "entitlementsInherit": "build/entitlements.mac.plist",
       "extendInfo": {
         "LSUIElement": true,
-        "NSAppleEventsUsageDescription": "Aloft uses System Events to type and press keys in your apps when you turn on Act and approve an action."
+        "NSAppleEventsUsageDescription": "Hover uses System Events to type and press keys in your apps when you turn on Act and approve an action."
       }
     },
     "win": {

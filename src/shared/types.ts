@@ -77,12 +77,12 @@ export interface AppState {
   version: string;
   /** False when another app already owns the configured hotkey. */
   hotkeyRegistered: boolean;
-  /** False when the OS has no keychain: credentials then last only until Aloft quits. */
+  /** False when the OS has no keychain: credentials then last only until Hover quits. */
   credentialsPersistent: boolean;
 }
 
-/** The API exposed to the renderer as `window.aloft`. */
-export interface AloftApi {
+/** The API exposed to the renderer as `window.hover`. */
+export interface HoverApi {
   getState(): Promise<AppState>;
   updateSettings(patch: Partial<Settings>): Promise<Settings>;
   listModels(provider: ProviderId): Promise<{ models: ModelInfo[]; error?: string }>;

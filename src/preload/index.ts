@@ -1,15 +1,15 @@
 import { contextBridge, ipcRenderer } from 'electron';
-import type { AloftApi, ChatEvent } from '../shared/types';
+import type { HoverApi, ChatEvent } from '../shared/types';
 
-const invoke = (channel: string) => (...args: unknown[]) => ipcRenderer.invoke(`aloft:${channel}`, ...args);
+const invoke = (channel: string) => (...args: unknown[]) => ipcRenderer.invoke(`hover:${channel}`, ...args);
 
 function subscribe<T>(channel: string, cb: (payload: T) => void): () => void {
   const listener = (_e: Electron.IpcRendererEvent, payload: T) => cb(payload);
-  ipcRenderer.on(`aloft:${channel}`, listener);
-  return () => ipcRenderer.removeListener(`aloft:${channel}`, listener);
+  ipcRenderer.on(`hover:${channel}`, listener);
+  return () => ipcRenderer.removeListener(`hover:${channel}`, listener);
 }
 
-const api: AloftApi = {
+const api: HoverApi = {
   getState: invoke('getState'),
   updateSettings: invoke('updateSettings'),
   listModels: invoke('listModels'),
@@ -30,4 +30,4 @@ const api: AloftApi = {
   onShown: (cb) => subscribe<void>('shown', cb),
 };
 
-contextBridge.exposeInMainWorld('aloft', api);
+contextBridge.exposeInMainWorld('hover', api);
