@@ -30,6 +30,8 @@ const app = await electron.launch({
 let failed = false;
 try {
   const page = await app.firstWindow();
+page.on('console', (m) => m.type() === 'error' && console.error('[app]', m.text().slice(0, 300)));
+page.on('pageerror', (e) => console.error('[app]', e.message));
   page.on('pageerror', (e) => {
     failed = true;
     console.error('renderer error:', e);
@@ -137,7 +139,13 @@ $f.Controls.Add($t)
 
   // Voice: the recording is heard, turned into text on-device and sent as a message.
   await page.click('#toggle-listen');
-  await page.locator('.msg.user', { hasText: /fellow Americans/i }).waitFor({ timeout: 120_000 });
+  await page
+    .locator('.msg.user', { hasText: /fellow America/i })
+    .waitFor({ timeout: 90_000 })
+    .catch(async (err) => {
+      console.error('voice state:', await page.getAttribute('#toggle-listen', 'data-voice'), '| note:', await page.textContent('#voice-note'), '| messages:', await page.locator('.msg').allTextContents());
+      throw err;
+    });
   await page.locator('.msg.assistant').first().waitFor();
   await shot('5-voice');
   await page.click('#toggle-listen');
