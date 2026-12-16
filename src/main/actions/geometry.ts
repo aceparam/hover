@@ -117,3 +117,36 @@ export function matchSource(sourceDisplayIds: string[], displayIds: number[], wa
   if (sourceDisplayIds.length === displayIds.length && position >= 0) return position;
   return sourceDisplayIds.length === 1 ? 0 : -1;
 }
+
+/** Where a desktop point falls on the picture of a display, or null when it is outside it. */
+export function toImagePoint(frame: ScreenFrame, x: number, y: number): { x: number; y: number } | null {
+  const ix = Math.floor(((x - frame.bounds.x) * frame.image.width) / frame.bounds.width);
+  const iy = Math.floor(((y - frame.bounds.y) * frame.image.height) / frame.bounds.height);
+  return ix >= 0 && iy >= 0 && ix < frame.image.width && iy < frame.image.height ? { x: ix, y: iy } : null;
+}
+
+/** Ring radius used to mark a click on a picture of the given width. */
+export const ringRadius = (width: number): number => Math.max(9, Math.round(width / 110));
+
+/**
+ * Draws a hollow ring on a 4-bytes-per-pixel bitmap, in place: magenta with a
+ * white edge, so it shows on any background. The middle stays clear, so what
+ * was clicked remains visible.
+ */
+export function drawRing(pixels: Uint8Array, width: number, height: number, cx: number, cy: number): void {
+  const r = ringRadius(width);
+  const outer = r + 2;
+  for (let y = Math.max(cy - outer, 0); y <= Math.min(cy + outer, height - 1); y++) {
+    for (let x = Math.max(cx - outer, 0); x <= Math.min(cx + outer, width - 1); x++) {
+      const d = Math.hypot(x - cx, y - cy);
+      if (d > outer + 0.5 || d < r - 3.5) continue;
+      const edge = d > r + 0.5 || d < r - 1.5;
+      const i = (y * width + x) * 4;
+      // Magenta reads the same whether the bitmap is BGRA or RGBA.
+      pixels[i] = 255;
+      pixels[i + 1] = edge ? 255 : 0;
+      pixels[i + 2] = 255;
+      pixels[i + 3] = 255;
+    }
+  }
+}

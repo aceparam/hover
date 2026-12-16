@@ -3,7 +3,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { buildCommand, inputControlStatus } from '../src/main/actions/drivers';
-import { fitSize, chooseDisplay, matchSource, orderDisplays, toDesktopPoint } from '../src/main/actions/geometry';
+import { fitSize, chooseDisplay, drawRing, ringRadius, toImagePoint, matchSource, orderDisplays, toDesktopPoint } from '../src/main/actions/geometry';
 import { parseCombo } from '../src/main/actions/keys';
 import { availableTools, summarize, TOOLS, validateInput } from '../src/main/actions/tools';
 import { Store } from '../src/main/store';
@@ -286,5 +286,30 @@ describe('several displays', () => {
     expect(matchSource(['', '', ''], [7, 9, 11], 11)).toBe(2);
     expect(matchSource([''], [7], 7)).toBe(0);
     expect(matchSource(['', ''], [7, 9, 11], 9)).toBe(-1);
+  });
+});
+
+describe('click marker', () => {
+  it('rings the clicked point and leaves the middle untouched', () => {
+    const width = 200;
+    const height = 100;
+    const pixels = new Uint8Array(width * height * 4);
+    drawRing(pixels, width, height, 100, 50);
+    const at = (x: number, y: number) => Array.from(pixels.slice((y * width + x) * 4, (y * width + x) * 4 + 4));
+    expect(at(100, 50)).toEqual([0, 0, 0, 0]);
+    expect(at(100 + ringRadius(width), 50)).toEqual([255, 0, 255, 255]);
+    expect(at(0, 0)).toEqual([0, 0, 0, 0]);
+  });
+
+  it('stays inside the picture at the corners', () => {
+    const pixels = new Uint8Array(50 * 40 * 4);
+    expect(() => drawRing(pixels, 50, 40, 0, 0)).not.toThrow();
+    expect(() => drawRing(pixels, 50, 40, 49, 39)).not.toThrow();
+  });
+
+  it('finds where a desktop point is on the picture, or that it is on another display', () => {
+    const frame = { image: { width: 960, height: 540 }, bounds: { x: -1920, y: 0, width: 1920, height: 1080 } };
+    expect(toImagePoint(frame, -960, 540)).toEqual({ x: 480, y: 270 });
+    expect(toImagePoint(frame, 10, 10)).toBeNull();
   });
 });

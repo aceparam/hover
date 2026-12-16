@@ -124,6 +124,7 @@ Acting uses one provider-neutral set of tools (`click`, `type_text`, `press_keys
 - macOS input control is unverified on a real machine, and Windows only on a CI runner (see Status).
 - On Windows each action starts a short PowerShell script, so each action has a short delay (not yet measured on a desktop PC).
 - Screenshots stay in the conversation for its whole length, so long Screen/Act sessions use more tokens. Start a new chat to reset.
+- Pointing: Claude and GPT models give click positions in screenshot pixels; Gemini models use a 0-1000 grid, which is what they are trained on. After a click, the next screenshot the model receives has a magenta ring drawn where the click landed, so it can see a miss and correct it. The ring is only on the model's copy of the screenshot, never on your screen. How well a given model aims has not been measured with real models.
 - One display is captured at a time. On Windows it is the one holding the app you are working in; on macOS and Linux, the one the pointer is on. With several displays the model is told which one it sees (numbered from the left) and can ask for another; its clicks go to the display it last looked at.
 - No drag-and-drop, and no reading of app contents other than by screenshot.
 - Installers are unsigned. macOS and Windows will warn on first launch, and on macOS the screen and accessibility permissions have to be granted again after each new build, because the system ties them to the app's signature.

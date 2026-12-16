@@ -3,7 +3,7 @@ import type { ApprovalDecision, ChatEvent, ProviderId, Settings, TranscriptItem 
 import type { InputAction } from './actions/drivers';
 import { type ScreenFrame, toDesktopPoint } from './actions/geometry';
 import { parseCombo } from './actions/keys';
-import { availableTools, summarize, type ToolDef, type ToolInput, validateInput } from './actions/tools';
+import { availableTools, summarize, type ToolDef, type ToolInput, validateInput, withGrid } from './actions/tools';
 import { type ChatSession, type ImageData, type Provider, type SeedMessage, type ToolCall, type ToolResult, UserFacingError } from './providers/types';
 
 const MAX_STEPS = 40;
@@ -17,7 +17,7 @@ export interface AgentDeps {
   getProvider(id: ProviderId): Provider;
   emit(event: ChatEvent): void;
   /** Captures a display: the given one (1 = leftmost), else the one the user is working on. */
-  capture(display?: number): Promise<{ image: ImageData; frame: ScreenFrame; display?: { index: number; count: number } }>;
+  capture(display?: number, mark?: { x: number; y: number }): Promise<{ image: ImageData; frame: ScreenFrame; display?: { index: number; count: number }; marked?: boolean }>;
   /** Performs a mouse/keyboard action. Coordinates are desktop points. */
   /** May resolve with the title of the window that received keystrokes. */
   perform(action: InputAction): Promise<string | void>;
@@ -32,7 +32,39 @@ export interface AgentDeps {
 
 const PLATFORM_NAMES: Partial<Record<NodeJS.Platform, string>> = { darwin: 'macOS', win32: 'Windows', linux: 'Linux' };
 
-export function systemPrompt(platform: NodeJS.Platform, opts: { screen: boolean; actions: boolean }): string {
+/** Shared by the chat and live prompts: how to point accurately and keep the keyboard in the right place. */
+export function precisionRules(where: 'screenshot' | 'frames'): string[] {
+  const look = where === 'screenshot' ? 'screenshot' : 'frame';
+  return [
+    [
+      'Clicking accurately:',
+      `- Take every position from the most recent ${look} only. Once anything has moved (a scroll, a new window, a menu opening, a page loading), earlier positions are wrong: look again before clicking.`,
+      '- Aim at the exact middle of the thing you want: the middle of a button, of an icon, of a link\'s text, of the empty area inside a text field. Never aim at an edge, at a label beside a field, or at the gap between two controls.',
+      '- Before giving a position, find the left, right, top and bottom of the target and use the midpoint. For small targets (icons, checkboxes, close buttons, tabs) be especially careful: a few units off is a miss.',
+      where === 'screenshot'
+        ? '- After a click, the screenshot you get back has a magenta ring drawn where the click actually landed. Compare the ring with your target. If the ring is off, the click missed: work out how far off and in which direction, and click again at the corrected position. Never repeat the same position that just missed.'
+        : '- After a click, watch the next frames. If nothing changed where you clicked, the click missed: aim again more carefully rather than repeating the same position.',
+      '- If two clicks miss the same target, change approach: use the keyboard (tab, arrow keys, enter, a shortcut), the app\'s own search or menu, or open_url/open_app.',
+    ].join('\n'),
+    [
+      'Keeping the keyboard in the right place (typing and key presses go to the focused window, wherever you last looked):',
+      '- Step 1, the window: the app you mean must be the front window. If another window is in front of it or it is not highlighted as active, click on a visible part of it (its title bar or an empty area) or use open_app first.',
+      '- Step 2, the field: the caret must be in the field you mean. Click in the middle of that field. Do not assume a field has focus because it is visible.',
+      '- Step 3, the check: every typing or key-press result names the window that received it. If that is not the window you meant, the text went to the wrong place: say so, click the right window and field, and do it again. Do not report success.',
+      `- You may click a field and type in the same turn when the field is already visible. When a click has to open something first (an app, a dialog, a new page, a menu), stop there and look at the next ${look} before typing.`,
+      '- To replace what is in a field, click it, select all (ctrl+a, or cmd+a on macOS), then type.',
+    ].join('\n'),
+  ];
+}
+
+/** How positions are given: in screenshot pixels, or on a fixed grid for models trained that way. */
+export function coordinateRule(grid: number): string {
+  return grid
+    ? `Positions are on a 0-${grid} grid laid over the most recent screenshot, not pixels: x=0 is the left edge and x=${grid} the right edge, y=0 is the top edge and y=${grid} the bottom edge, whatever the image's size. The tools take x first, then y.`
+    : 'Positions are pixels on the most recent screenshot, measured from its top-left corner: x to the right, y downwards. Each screenshot comes with its exact size; stay inside it.';
+}
+
+export function systemPrompt(platform: NodeJS.Platform, opts: { screen: boolean; actions: boolean; grid?: number }): string {
   const lines = [
     `You are Hover, an assistant that floats over the user's desktop on ${PLATFORM_NAMES[platform] ?? platform}. Be direct and brief: the window is small, so lead with the answer and skip preamble.`,
   ];
@@ -46,10 +78,11 @@ export function systemPrompt(platform: NodeJS.Platform, opts: { screen: boolean;
   }
   if (opts.actions) {
     lines.push(
-      "You can act in the user's apps with the tools provided. Coordinates are pixels on the most recent screenshot, measured from its top-left corner.",
+      `You can act in the user's apps with the tools provided.${opts.screen ? ` ${coordinateRule(opts.grid ?? 0)}` : ''}`,
+      ...(opts.screen ? precisionRules('screenshot') : []),
       'Do the work yourself. When the user asks for something you can do with your tools, do it: never ask them to click, type, open or scroll something for you, and do not hand back a list of steps for them to follow. Only turn to the user for what only they can give: a password or sign-in, a choice between options, or their go-ahead for something that cannot be undone.',
       'Be quick. When the next few steps are predictable, call several tools in one turn (for example click a field, type the text, press enter): they run in order and you get one screenshot of the result afterwards. Only go one step at a time when you need to see the result before deciding the next step. Prefer keyboard shortcuts and open_url/open_app over long click sequences, and do not narrate what you are about to do: act, then report briefly.',
-      'Be truthful about what happened. An action has only happened if you called its tool and the tool reported success: never say you typed, clicked or opened something that you did not call a tool for. Typing goes to whatever has keyboard focus, so click the field or window first. After acting, check the screen: if the expected change is not visible, say so plainly and try another way instead of reporting success.',
+      'Be truthful about what happened. An action has only happened if you called its tool and the tool reported success: never say you typed, clicked or opened something that you did not call a tool for. After acting, check the screen: if the expected change is not visible, say so plainly and try another way instead of reporting success.',
       'Each action may need the user to approve it. If they decline, do not retry the same action; ask what they would like instead.',
       'Stop and ask before anything that cannot be undone or that speaks for the user: sending messages or email, purchases or payments, deleting data, changing account or security settings. Never type passwords or other secrets.',
     );
@@ -71,6 +104,10 @@ export class Agent {
   private lastFrame: ScreenFrame | null = null;
   /** The display the model asked to look at, kept for the rest of the turn. */
   private pinnedDisplay: number | undefined;
+  /** Non-zero when the current model points on a 0-grid scale instead of in pixels. */
+  private grid = 0;
+  /** Where the last click landed (desktop point), until it has been shown on a screenshot. */
+  private lastClick: { x: number; y: number } | undefined;
   private delay: (ms: number) => Promise<void>;
 
   constructor(private deps: AgentDeps) {
@@ -179,6 +216,8 @@ export class Agent {
         this.session.model = settings.model.id;
       }
       const session = this.session;
+      // Gemini models are trained to point on a 0-1000 grid; the others point in pixels.
+      this.grid = settings.model.provider === 'google' ? 1000 : 0;
 
       let screenshot: ImageData | undefined;
       let displayNote = '';
@@ -186,12 +225,14 @@ export class Agent {
       if (screenOn) {
         try {
           this.pinnedDisplay = undefined;
+          this.lastClick = undefined;
           const shot = await this.deps.capture();
           screenshot = shot.image;
-          this.lastFrame = shot.frame;
-          if (shot.display && shot.display.count > 1) {
-            displayNote = `\n\n[Hover: the attached screenshot is display ${shot.display.index} of ${shot.display.count}, numbered from the left. take_screenshot can show another one.]`;
-          }
+          const notes: string[] = [];
+          if (shot.display && shot.display.count > 1) notes.push(`The attached screenshot is display ${shot.display.index} of ${shot.display.count}, numbered from the left; take_screenshot can show another one.`);
+          const how = this.seen(shot);
+          if (settings.actionsEnabled) notes.push(`About the attached screenshot: ${how}`);
+          if (notes.length) displayNote = `\n\n[Hover: ${notes.join(' ')}]`;
         } catch (err) {
           screenOn = false;
           this.push({ kind: 'error', id: crypto.randomUUID(), text: err instanceof UserFacingError ? err.message : 'Hover could not capture the screen; continuing without it.' });
@@ -201,8 +242,8 @@ export class Agent {
       this.push({ kind: 'user', id: crypto.randomUUID(), text: trimmed, screenshot: Boolean(screenshot) });
       session.addUser(trimmed + displayNote, screenshot);
 
-      const toolOpts = { screen: screenOn, actions: settings.actionsEnabled };
-      const tools = availableTools(toolOpts);
+      const toolOpts = { screen: screenOn, actions: settings.actionsEnabled, grid: this.grid };
+      const tools = this.grid ? withGrid(availableTools(toolOpts), this.grid) : availableTools(toolOpts);
       const system = systemPrompt(this.deps.platform, toolOpts);
 
       for (let step = 0; step < MAX_STEPS; step++) {
@@ -284,15 +325,15 @@ export class Agent {
       try {
         if (tool.name === 'take_screenshot') {
           const wanted = typeof input.display === 'number' ? input.display : this.pinnedDisplay;
-          const shot = await this.deps.capture(wanted);
+          const shot = await this.deps.capture(wanted, this.lastClick);
           if (typeof input.display === 'number' && shot.display && shot.display.index !== input.display) {
             throw new Error(`There is no display ${input.display}. There ${shot.display.count === 1 ? 'is 1 display' : `are ${shot.display.count} displays`}.`);
           }
           // Keep looking at the display the model chose until the turn ends.
           if (typeof input.display === 'number') this.pinnedDisplay = input.display;
-          this.lastFrame = shot.frame;
+          const how = this.seen(shot);
           screenshotInBatch = true;
-          results.push({ id: call.id, name: call.name, text: `Screenshot of ${describeDisplay(shot.display)} now.`, image: shot.image });
+          results.push({ id: call.id, name: call.name, text: `Screenshot of ${describeDisplay(shot.display)} now. ${how}${this.ringNote(shot)}`, image: shot.image });
         } else {
           if (tool.name !== 'wait' && !focusReleased) {
             await this.deps.releaseFocus();
@@ -328,16 +369,32 @@ export class Agent {
       if (last) {
         try {
           await this.delay(SETTLE_MS);
-          const shot = await this.deps.capture(this.pinnedDisplay);
-          this.lastFrame = shot.frame;
+          const shot = await this.deps.capture(this.pinnedDisplay, this.lastClick);
+          const how = this.seen(shot);
           last.image = shot.image;
-          last.text = `${last.text} The attached screenshot shows ${describeDisplay(shot.display)} after this action.`;
+          last.text = `${last.text} The attached screenshot shows ${describeDisplay(shot.display)} after this action. ${how}${this.ringNote(shot)}`;
         } catch {
           /* the action still succeeded; the model can call take_screenshot */
         }
       }
     }
     return results;
+  }
+
+  /** Explains the click marker when one was drawn, and forgets the click so it is shown only once. */
+  private ringNote(shot: { marked?: boolean }): string {
+    const drawn = Boolean(shot.marked && this.lastClick);
+    this.lastClick = undefined;
+    return drawn ? ' The magenta ring is drawn by Hover, not part of the screen: it marks where your last click landed. If it is not on your target, the click missed; correct the position and click again.' : '';
+  }
+
+  /** Remembers what the model is looking at, and says how to point at it. */
+  private seen(shot: { frame: ScreenFrame }): string {
+    this.lastFrame = this.grid ? { image: { width: this.grid, height: this.grid }, bounds: shot.frame.bounds } : shot.frame;
+    const { width, height } = shot.frame.image;
+    return this.grid
+      ? `Positions on it use the 0-${this.grid} grid: x=0 left edge, x=${this.grid} right edge, y=0 top edge, y=${this.grid} bottom edge.`
+      : `It is ${width}x${height} pixels: x runs 0-${width - 1} from the left, y runs 0-${height - 1} from the top.`;
   }
 
   private point(input: ToolInput): { x: number; y: number } {
@@ -349,6 +406,7 @@ export class Agent {
     switch (name) {
       case 'click': {
         const p = this.point(input);
+        this.lastClick = p;
         return this.deps.perform({ type: 'click', ...p, button: input.button === 'right' ? 'right' : 'left', count: input.count === 2 ? 2 : 1 });
       }
       case 'scroll': {

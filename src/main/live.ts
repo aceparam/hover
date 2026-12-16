@@ -7,8 +7,8 @@ import crypto from 'node:crypto';
 import { GoogleGenAI, type LiveServerMessage, Modality, type Session } from '@google/genai';
 import type { LiveEvent, LiveState, Settings } from '../shared/types';
 import type { ScreenFrame } from './actions/geometry';
-import { availableTools, type ToolDef } from './actions/tools';
-import type { Agent } from './agent';
+import { availableTools, type ToolDef, withGrid } from './actions/tools';
+import { type Agent, precisionRules } from './agent';
 import type { ImageData, ToolCall } from './providers/types';
 
 export interface LiveDeps {
@@ -62,9 +62,10 @@ export function livePrompt(platform: NodeJS.Platform, opts: { screen: boolean; a
   if (opts.actions) {
     lines.push(
       `You can act in their apps with the tools provided. Coordinates are on a 0-${GRID} grid over the screen: x from the left edge, y from the top edge, whatever the screen's real size.`,
+      ...precisionRules('frames'),
       'Do the work yourself. When the user asks for something you can do with your tools, do it: never ask them to click, type, open or scroll something for you, and do not hand back a list of steps for them to follow. Only turn to the user for what only they can give: a password or sign-in, a choice between options, or their go-ahead for something that cannot be undone.',
       'Act straight away rather than describing what you will do. When several steps are predictable, call them together. After acting, look at the next frames to check the result before continuing.',
-      'Be truthful about what happened. An action has only happened if you called its tool and the tool reported success: never say you typed, clicked or opened something that you did not call a tool for. Typing goes to whatever has keyboard focus, so click the field or window first. After acting, watch the next frames: if the expected change is not visible, say so plainly and try another way instead of reporting success.',
+      'Be truthful about what happened. An action has only happened if you called its tool and the tool reported success: never say you typed, clicked or opened something that you did not call a tool for. After acting, watch the next frames: if the expected change is not visible, say so plainly and try another way instead of reporting success.',
       'An action may need the user to approve it on screen. If they decline, do not retry it; ask what they want instead.',
       'Stop and ask before anything that cannot be undone or that speaks for the user: sending messages or email, purchases or payments, deleting data, changing account or security settings. Never type passwords or other secrets.',
     );
@@ -78,14 +79,7 @@ export function livePrompt(platform: NodeJS.Platform, opts: { screen: boolean; a
 function liveTools(settings: Settings): ToolDef[] {
   // Pointing needs sight: without Screen only the keyboard and app tools are offered. Frames replace take_screenshot.
   const tools = availableTools({ screen: settings.screenAccess, actions: settings.actionsEnabled }).filter((t) => t.group !== 'screen');
-  return tools.map((tool) => {
-    if (!tool.needsCoordinates) return tool;
-    const properties = { ...tool.parameters.properties };
-    for (const axis of ['x', 'y'] as const) {
-      if (properties[axis]) properties[axis] = { ...properties[axis], description: `${axis === 'x' ? 'Horizontal' : 'Vertical'} position on the 0-${GRID} grid over the screen.` };
-    }
-    return { ...tool, description: tool.description.replace('on the most recent screenshot', 'on the screen'), parameters: { ...tool.parameters, properties } };
-  });
+  return withGrid(tools, GRID, 'the screen');
 }
 
 export class LiveSession {

@@ -1,6 +1,6 @@
-import { type BrowserWindow, desktopCapturer, screen, systemPreferences } from 'electron';
+import { type BrowserWindow, desktopCapturer, nativeImage, screen, systemPreferences } from 'electron';
 import { activeWindowRect } from './actions/drivers';
-import { chooseDisplay, fitSize, matchSource, orderDisplays, type ScreenFrame } from './actions/geometry';
+import { chooseDisplay, drawRing, fitSize, matchSource, orderDisplays, type ScreenFrame, toImagePoint } from './actions/geometry';
 import { type ImageData, UserFacingError } from './providers/types';
 
 export interface Capture {
@@ -8,6 +8,8 @@ export interface Capture {
   frame: ScreenFrame;
   /** Which display this is, counting from 1 from the left, and how many there are. */
   display: { index: number; count: number };
+  /** True when the requested click marker was drawn on the image. */
+  marked: boolean;
 }
 
 const delay = (ms: number) => new Promise((r) => setTimeout(r, ms));
@@ -27,6 +29,8 @@ export interface CaptureOptions {
   keepWindow?: boolean;
   /** Capture this display (1 = leftmost) instead of the one the user is working on. */
   display?: number;
+  /** A desktop point (where the last click landed) to ring on the image, when it is on this display. */
+  mark?: { x: number; y: number };
 }
 
 /** The window the user is working in, in desktop points, where the system can tell us. */
@@ -81,9 +85,27 @@ export async function captureScreen(win: BrowserWindow | null, options: CaptureO
   const thumb = sources[found]!.thumbnail;
   if (thumb.isEmpty()) throw new UserFacingError(screenPermissionHelp());
   const actual = thumb.getSize();
+  const frame: ScreenFrame = { image: actual, bounds: display.bounds };
+  let picture = thumb;
+  let marked = false;
+  const at = options.mark ? toImagePoint(frame, options.mark.x, options.mark.y) : null;
+  if (at) {
+    try {
+      const pixels = thumb.toBitmap();
+      if (pixels.length === actual.width * actual.height * 4) {
+        drawRing(pixels, actual.width, actual.height, at.x, at.y);
+        picture = nativeImage.createFromBitmap(pixels, { width: actual.width, height: actual.height });
+        marked = !picture.isEmpty();
+        if (!marked) picture = thumb;
+      }
+    } catch {
+      /* the plain screenshot is still useful */
+    }
+  }
   return {
-    image: { mediaType: 'image/jpeg', base64: thumb.toJPEG(options.quality ?? 80).toString('base64') },
-    frame: { image: actual, bounds: display.bounds },
+    image: { mediaType: 'image/jpeg', base64: picture.toJPEG(options.quality ?? 80).toString('base64') },
+    frame,
+    marked,
     display: { index: index + 1, count: ordered.length },
   };
 }

@@ -407,7 +407,7 @@ if (!app.requestSingleInstanceLock()) {
           if (!win.isVisible()) win.showInactive();
         }
       },
-      capture: (display) => captureScreen(win, { display }),
+      capture: (display, mark) => captureScreen(win, { display, mark }),
       perform: performAction,
       openUrl: (url) => shell.openExternal(url),
       releaseFocus,

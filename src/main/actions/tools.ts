@@ -32,7 +32,7 @@ export const TOOLS: ToolDef[] = [
     name: 'click',
     group: 'action',
     needsCoordinates: true,
-    description: 'Click at a point on the most recent screenshot.',
+    description: 'Click at a point on the most recent screenshot. Aim at the middle of the control. Clicking a window also brings it to the front, and clicking inside a text field puts the caret there.',
     parameters: obj(
       {
         ...xy,
@@ -59,7 +59,8 @@ export const TOOLS: ToolDef[] = [
   {
     name: 'type_text',
     group: 'action',
-    description: 'Type text into whatever currently has keyboard focus. Click the field first if needed.',
+    description:
+      'Type text into whatever currently has keyboard focus. The right window must be in front and the caret must be in the right field: click inside the field first unless you can see it is already there. The result names the window that received the text.',
     parameters: obj({ text: { type: 'string' } }, ['text']),
   },
   {
@@ -148,4 +149,24 @@ export function summarize(name: string, input: ToolInput): string {
     default:
       return name;
   }
+}
+
+/**
+ * The same tools described for models that point on a fixed grid (0 to `grid`
+ * on both axes) rather than in screenshot pixels.
+ */
+export function withGrid(tools: ToolDef[], grid: number, surface = 'the most recent screenshot'): ToolDef[] {
+  return tools.map((tool) => {
+    if (!tool.needsCoordinates) return tool;
+    const properties = { ...tool.parameters.properties };
+    for (const axis of ['x', 'y'] as const) {
+      if (properties[axis]) {
+        properties[axis] = {
+          ...properties[axis],
+          description: `${axis === 'x' ? `Horizontal position on ${surface}: 0 is its left edge, ${grid} its right edge` : `Vertical position on ${surface}: 0 is its top edge, ${grid} its bottom edge`}. Not pixels.`,
+        };
+      }
+    }
+    return { ...tool, description: tool.description.replace('on the most recent screenshot', `on ${surface}`), parameters: { ...tool.parameters, properties } };
+  });
 }

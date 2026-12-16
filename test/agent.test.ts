@@ -10,7 +10,7 @@ function harness(settings: Partial<Settings>, script: Script[], displays = 1) {
   const events: ChatEvent[] = [];
   const performed: InputAction[] = [];
   const opened: string[] = [];
-  const log = { users: [] as { text: string; image: boolean }[], results: [] as ToolResult[][], tools: [] as string[][], seeds: [] as SeedMessage[][], captures: 0, focusReleased: 0 };
+  const log = { users: [] as { text: string; image: boolean }[], results: [] as ToolResult[][], tools: [] as string[][], seeds: [] as SeedMessage[][], captures: 0, focusReleased: 0, marks: [] as unknown[], systems: [] as string[], schemas: [] as string[] };
   let stepIndex = 0;
   const makeProvider = (id: Provider['id']): Provider => ({
     id,
@@ -25,6 +25,8 @@ function harness(settings: Partial<Settings>, script: Script[], displays = 1) {
         addToolResults: (r) => void (log.results.push(r), (last = r)),
         step: async (opts) => {
           log.tools.push(opts.tools.map((t) => t.name));
+          log.systems.push(opts.system);
+          log.schemas.push(JSON.stringify(opts.tools));
           return script[stepIndex++]!(opts, last);
         },
       };
@@ -36,10 +38,11 @@ function harness(settings: Partial<Settings>, script: Script[], displays = 1) {
     getProvider: makeProvider,
     emit: (e) => events.push(e),
     // With several displays they sit side by side, 2000 wide each; the user is working on the second.
-    capture: async (display) => {
+    capture: async (display, mark) => {
       log.captures++;
+      log.marks.push(mark);
       const index = display !== undefined && display >= 1 && display <= displays ? display : Math.min(2, displays);
-      return { image: { mediaType: 'image/jpeg', base64: 'AA' }, frame: { image: { width: 1000, height: 500 }, bounds: { x: (index - 1) * 2000, y: 0, width: 2000, height: 1000 } }, display: { index, count: displays } };
+      return { image: { mediaType: 'image/jpeg', base64: 'AA' }, frame: { image: { width: 1000, height: 500 }, bounds: { x: (index - 1) * 2000, y: 0, width: 2000, height: 1000 } }, display: { index, count: displays }, marked: Boolean(mark) };
     },
     perform: async (a) => void performed.push(a),
     openUrl: async (u) => void opened.push(u),
@@ -191,7 +194,7 @@ describe('system prompt', () => {
     await h.agent.send('click the button on the right-hand monitor');
     stop();
     expect(h.log.users[0]!.text).toContain('display 2 of 3');
-    expect(h.log.results[0]![0]!.text).toBe('Screenshot of display 3 of 3 now.');
+    expect(h.log.results[0]![0]!.text).toContain('Screenshot of display 3 of 3 now. It is 1000x500 pixels: x runs 0-999 from the left, y runs 0-499 from the top.');
     // The click is mapped onto the third display, and the follow-up screenshot stays there.
     expect(h.performed[0]).toMatchObject({ type: 'click', x: 5001, y: 501 });
     expect(h.log.results[1]![0]!.text).toContain('shows display 3 of 3 after this action');
@@ -203,6 +206,39 @@ describe('system prompt', () => {
     const h = harness({ screenAccess: true }, [call({ name: 'take_screenshot', input: {} }), end('ok')]);
     await h.agent.send('look');
     expect(h.log.users[0]!.text).toBe('look');
-    expect(h.log.results[0]![0]!.text).toBe('Screenshot of the screen now.');
+    expect(h.log.results[0]![0]!.text).not.toMatch(/display/);
+    expect(h.log.results[0]![0]!.text).toContain('Screenshot of the screen now. It is 1000x500 pixels');
+  });
+
+  it('shows where a click landed on the next screenshot, once', async () => {
+    const h = harness({ screenAccess: true, actionsEnabled: true }, [call({ name: 'click', input: { x: 100, y: 50 } }), call({ name: 'take_screenshot', input: {} }), end('ok')]);
+    const stop = h.approve('chat');
+    await h.agent.send('click it');
+    stop();
+    expect(h.log.users[0]!.text).toContain('It is 1000x500 pixels');
+    expect(h.log.marks).toEqual([undefined, { x: 201, y: 101 }, undefined]);
+    expect(h.log.results[0]![0]!.text).toContain('magenta ring');
+    expect(h.log.results[1]![0]!.text).not.toContain('magenta ring');
+  });
+
+  it('lets Gemini models point on a 0-1000 grid instead of in pixels', async () => {
+    const h = harness({ screenAccess: true, actionsEnabled: true, model: { provider: 'google', id: 'g' } }, [call({ name: 'click', input: { x: 500, y: 500 } }), end('ok')]);
+    const stop = h.approve('chat');
+    await h.agent.send('click the middle');
+    stop();
+    // The middle of the grid is the middle of the 2000x1000 display, although the image is 1000x500.
+    expect(h.performed[0]).toMatchObject({ type: 'click', x: 1001, y: 501 });
+    expect(h.log.users[0]!.text).toContain('0-1000 grid');
+    expect(h.log.systems[0]).toContain('0-1000 grid');
+    expect(h.log.schemas[0]).toContain('Not pixels');
+    expect(systemPrompt('win32', { screen: true, actions: true })).toContain('pixels on the most recent screenshot');
+  });
+
+  it('spells out how to aim and how to keep the keyboard in the right window', () => {
+    const prompt = systemPrompt('win32', { screen: true, actions: true });
+    expect(prompt).toMatch(/exact middle/);
+    expect(prompt).toMatch(/magenta ring/);
+    expect(prompt).toMatch(/names the window that received it/);
+    expect(systemPrompt('win32', { screen: false, actions: true })).not.toMatch(/magenta ring/);
   });
 });
