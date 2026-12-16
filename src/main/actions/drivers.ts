@@ -175,9 +175,14 @@ public static class HoverInput {
     return r.left + "," + r.top + "," + (r.right - r.left) + "," + (r.bottom - r.top);
   }
 
+  static string trace = "";
+  // What the last hand-over of the keyboard saw and did, for diagnosing wrong-window reports.
+  public static string Trace() { return trace; }
+
   public static string Target(uint hoverPid) {
     hover = hoverPid;
     IntPtr fg = GetForegroundWindow();
+    trace = "front=[" + Title(fg) + "] lastUsed=[" + (Usable(last) ? Title(last) : "none") + "]";
     // The taskbar or a pop-up in front (after a click on the tray icon, say) counts as no app at all.
     bool shell = fg != IntPtr.Zero && Owner(fg) != hoverPid && Title(fg).Length == 0 && fg != last;
     if (fg == IntPtr.Zero || Owner(fg) == hoverPid || shell) {
@@ -187,8 +192,10 @@ public static class HoverInput {
         h = fg == IntPtr.Zero ? IntPtr.Zero : GetWindow(fg, 2);
         while (h != IntPtr.Zero && !(Usable(h) && !IsIconic(h) && Title(h).Length > 0)) h = GetWindow(h, 2);
       }
-      if (h != IntPtr.Zero) Activate(h);
+      trace += " picked=[" + (h == IntPtr.Zero ? "none" : Title(h)) + "]";
+      if (h != IntPtr.Zero) trace += " activated=" + Activate(h);
       fg = GetForegroundWindow();
+      trace += " now=[" + Title(fg) + "]";
       if (fg == IntPtr.Zero || Owner(fg) == hoverPid) throw new Exception("No app has keyboard focus, so nothing was typed. Click inside the target app or field first, then try again.");
     }
     string title = Title(fg);
@@ -515,12 +522,16 @@ export async function perform(action: InputAction, platform: NodeJS.Platform = p
   if (platform === 'win32' && !windowsHost.broken) {
     try {
       const title = await windowsHost.run(winBody(action));
+      if (process.env.HOVER_E2E && (action.type === 'type' || action.type === 'keys')) {
+        console.error(`[input] ${await windowsHost.run('$HoverNote = [HoverInput]::Trace()\n').catch(() => 'no trace')}`);
+      }
       return title || undefined;
     } catch (err) {
       // A failure of the action itself is reported; a failure of the helper falls through to the slow path.
       if (!windowsHost.broken) throw err;
     }
   }
+  if (process.env.HOVER_E2E && platform === 'win32') console.error('[input] helper unavailable, one process per action');
   const cmd = buildCommand(platform, action);
   if (platform === 'linux' && action.type === 'openApp') {
     // gtk-launch needs a .desktop id; fall back to running the binary of the same name.

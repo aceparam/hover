@@ -61,6 +61,7 @@ let failed = false;
 try {
   const page = await app.firstWindow();
 page.on('console', (m) => m.type() === 'error' && console.error('[app]', m.text().slice(0, 300)));
+app.process().stderr?.on('data', (d) => String(d).split('\n').filter((l) => l.startsWith('[input]')).forEach((l) => console.error(l.trim())));
 page.on('pageerror', (e) => console.error('[app]', e.message));
   page.on('pageerror', (e) => {
     failed = true;
