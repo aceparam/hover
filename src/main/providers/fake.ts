@@ -15,7 +15,8 @@ class FakeSession implements ChatSession {
   constructor(public model: string) {}
 
   addUser(text: string, image?: ImageData): void {
-    this.lastUser = text;
+    // Hover appends a bracketed note about the screenshot; the scripts match on what the user wrote.
+    this.lastUser = text.replace(/\n\n\[Hover: [^\]]*\]$/, "");
     this.sawImage = Boolean(image);
     this.results = null;
     this.phase = 0;
