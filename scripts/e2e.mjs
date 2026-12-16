@@ -159,7 +159,7 @@ $f.Controls.Add($t)
   if (process.platform === 'win32') {
     // The situation a user is in: a real app (Notepad) is open, they ask Hover to type,
     // and click Allow in Hover, which leaves the keyboard in Hover's own window.
-    const notepad = spawn('notepad.exe', [], { stdio: 'ignore' });
+    const notepad = { kill() {} };
     const ps = (script) =>
       new Promise((resolve) => {
         const child = spawn('powershell.exe', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-Command', script]);
@@ -188,8 +188,35 @@ public static class Np {
 "@
 $p = Get-Process notepad -ErrorAction SilentlyContinue | Where-Object { $_.MainWindowHandle -ne 0 } | Select-Object -First 1
 if ($p) { [Console]::OutputEncoding = [Text.Encoding]::UTF8; [Console]::Out.Write([Np]::Text($p.MainWindowHandle)) }`);
+    // A second, always-on-top window from another program: the keyboard must not end up there.
+    const decoyScript = path.join(tmp, 'decoy.ps1');
+    fs.writeFileSync(
+      decoyScript,
+      `Add-Type -AssemblyName System.Windows.Forms
+Add-Type -AssemblyName System.Drawing
+$f = New-Object System.Windows.Forms.Form
+$f.Text = 'decoy'; $f.StartPosition = 'Manual'; $f.TopMost = $true
+$f.Location = New-Object System.Drawing.Point(700, 60); $f.Size = New-Object System.Drawing.Size(300, 200)
+$t = New-Object System.Windows.Forms.TextBox
+$t.Multiline = $true; $t.Dock = 'Fill'
+$f.Controls.Add($t)
+[System.Windows.Forms.Application]::Run($f)
+`,
+    );
+    const decoy = spawn('powershell.exe', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', decoyScript], { stdio: 'ignore' });
+    await new Promise((r) => setTimeout(r, 3000));
+    const notepad2 = spawn('notepad.exe', [], { stdio: 'ignore' });
     try {
       await new Promise((r) => setTimeout(r, 4000));
+      // Give Hover the keyboard for real, as when the user clicks into it to type a request.
+      const focused = await app.evaluate(async ({ BrowserWindow }) => {
+        const w = BrowserWindow.getAllWindows()[0];
+        w.show();
+        w.focus();
+        await new Promise((r) => setTimeout(r, 500));
+        return w.isFocused();
+      });
+      console.log(`hover holds the keyboard before the request: ${focused}`);
       await page.click('[aria-label="New chat"]');
       const text = 'Hover typed this: caf\u00e9 + (100%) {ok} ^~';
       await send(`just type ${text}`);
@@ -211,9 +238,17 @@ if ($p) { [Console]::OutputEncoding = [Text.Encoding]::UTF8; [Console]::Out.Writ
       let content = '';
       for (let i = 0; i < 10 && !content.includes(text); i++) content = await readNotepad();
       assert.ok(content.includes(text), `Notepad should contain the typed text, it contains: ${JSON.stringify(content)}`);
-      step('typing lands in real Notepad even when Hover had the keyboard, including symbols and accents');
+      const after = await app.evaluate(({ BrowserWindow }) => {
+        const w = BrowserWindow.getAllWindows()[0];
+        return { focusable: w.isFocusable(), focused: w.isFocused() };
+      });
+      assert.equal(after.focusable, true, 'Hover accepts the keyboard again once the actions are over');
+      assert.equal(after.focused, false, 'the keyboard stayed in Notepad');
+      step(`typing lands in real Notepad, not in Hover or another on-top window (Hover had the keyboard: ${focused})`);
     } finally {
       notepad.kill();
+      notepad2.kill();
+      decoy.kill();
       await ps('Get-Process notepad -ErrorAction SilentlyContinue | Stop-Process -Force');
     }
   }

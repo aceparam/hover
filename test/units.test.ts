@@ -95,7 +95,9 @@ describe('input drivers', () => {
     const macScroll = buildCommand('darwin', { type: 'scroll', x: 1, y: 2, direction: 'down', amount: 3 });
     expect(macScroll.args.slice(-4)).toEqual(['1', '2', '-3', '0']);
     const win = Buffer.from(buildCommand('win32', { type: 'click', x: 7, y: 8, button: 'left', count: 1 }).args.at(-1)!, 'base64').toString('utf16le');
-    expect(win).toContain('SetCursorPos(7,8)');
+    expect(win).toContain('[HoverInput]::Click(7, 8, $false, 1,');
+    const keys = Buffer.from(buildCommand('win32', { type: 'keys', combo: parseCombo('ctrl+shift+s') }).args.at(-1)!, 'base64').toString('utf16le');
+    expect(keys).toContain('[HoverInput]::Chord([int[]]@(17,16), [HoverInput]::CharKey([char]115))');
   });
   it('refuses app names that are not plain names on Linux', () => {
     expect(() => buildCommand('linux', { type: 'openApp', name: 'x; rm -rf ~' })).toThrow();

@@ -88,64 +88,163 @@ function macCommand(a: InputAction): Command {
 
 const PS_STRICT = "$ErrorActionPreference = 'Stop'\n";
 const PS_PRELUDE = `${PS_STRICT}Add-Type @"
-using System; using System.Text; using System.Runtime.InteropServices;
+using System; using System.Text; using System.Threading; using System.Runtime.InteropServices;
 public static class HoverInput {
-  [DllImport("user32.dll")] public static extern bool SetProcessDPIAware();
-  [DllImport("user32.dll")] public static extern bool SetProcessDpiAwarenessContext(IntPtr value);
-  [DllImport("user32.dll")] public static extern bool SetCursorPos(int x, int y);
-  [DllImport("user32.dll")] public static extern void mouse_event(uint f, uint dx, uint dy, int data, UIntPtr extra);
-  [DllImport("user32.dll")] public static extern void keybd_event(byte vk, byte scan, uint flags, UIntPtr extra);
-  [DllImport("user32.dll")] public static extern short VkKeyScan(char ch);
-  [DllImport("user32.dll")] static extern IntPtr GetForegroundWindow();
-  [DllImport("user32.dll")] static extern bool SetForegroundWindow(IntPtr h);
-  [DllImport("user32.dll")] static extern IntPtr GetWindow(IntPtr h, uint cmd);
-  [DllImport("user32.dll")] static extern bool IsWindowVisible(IntPtr h);
-  [DllImport("user32.dll")] static extern bool IsIconic(IntPtr h);
-  [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr h, out uint pid);
-  [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern int GetWindowText(IntPtr h, StringBuilder s, int max);
-  [DllImport("user32.dll", SetLastError = true)] static extern uint SendInput(uint n, INPUT[] inputs, int size);
-
-  [StructLayout(LayoutKind.Sequential)] struct MOUSEINPUT { public int dx; public int dy; public uint data; public uint flags; public uint time; public IntPtr extra; }
+  [StructLayout(LayoutKind.Sequential)] struct POINT { public int x; public int y; }
+  [StructLayout(LayoutKind.Sequential)] struct MOUSEINPUT { public int dx; public int dy; public int data; public uint flags; public uint time; public IntPtr extra; }
   [StructLayout(LayoutKind.Sequential)] struct KEYBDINPUT { public ushort vk; public ushort scan; public uint flags; public uint time; public IntPtr extra; }
   [StructLayout(LayoutKind.Explicit)] struct InputUnion { [FieldOffset(0)] public MOUSEINPUT mi; [FieldOffset(0)] public KEYBDINPUT ki; }
   [StructLayout(LayoutKind.Sequential)] struct INPUT { public uint type; public InputUnion u; }
 
+  [DllImport("user32.dll")] public static extern bool SetProcessDPIAware();
+  [DllImport("user32.dll")] public static extern bool SetProcessDpiAwarenessContext(IntPtr value);
+  [DllImport("user32.dll")] static extern bool SetCursorPos(int x, int y);
+  [DllImport("user32.dll")] static extern bool GetCursorPos(out POINT p);
+  [DllImport("user32.dll")] static extern short VkKeyScan(char ch);
+  [DllImport("user32.dll")] static extern uint MapVirtualKey(uint code, uint type);
+  [DllImport("user32.dll")] static extern IntPtr GetForegroundWindow();
+  [DllImport("user32.dll")] static extern bool SetForegroundWindow(IntPtr h);
+  [DllImport("user32.dll")] static extern bool BringWindowToTop(IntPtr h);
+  [DllImport("user32.dll")] static extern bool ShowWindow(IntPtr h, int cmd);
+  [DllImport("user32.dll")] static extern bool IsWindow(IntPtr h);
+  [DllImport("user32.dll")] static extern bool IsWindowVisible(IntPtr h);
+  [DllImport("user32.dll")] static extern bool IsIconic(IntPtr h);
+  [DllImport("user32.dll")] static extern IntPtr GetWindow(IntPtr h, uint cmd);
+  [DllImport("user32.dll")] static extern IntPtr GetAncestor(IntPtr h, uint flags);
+  [DllImport("user32.dll")] static extern IntPtr WindowFromPoint(POINT p);
+  [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr h, out uint pid);
+  [DllImport("user32.dll")] static extern bool AttachThreadInput(uint from, uint to, bool attach);
+  [DllImport("kernel32.dll")] static extern uint GetCurrentThreadId();
+  [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern int GetWindowText(IntPtr h, StringBuilder s, int max);
+  [DllImport("user32.dll", SetLastError = true)] static extern uint SendInput(uint n, INPUT[] inputs, int size);
+
+  const string BLOCKED = "Windows blocked the input. This happens when the target app runs as administrator; Hover cannot control those.";
+  static uint hover;
+  static IntPtr last = IntPtr.Zero;
+  static Timer timer;
+
   static uint Owner(IntPtr h) { uint pid; GetWindowThreadProcessId(h, out pid); return pid; }
+  static uint ThreadOf(IntPtr h) { uint pid; return GetWindowThreadProcessId(h, out pid); }
   static string Title(IntPtr h) { var s = new StringBuilder(256); GetWindowText(h, s, 256); return s.ToString(); }
+  static bool Usable(IntPtr h) { return h != IntPtr.Zero && IsWindow(h) && IsWindowVisible(h) && Owner(h) != hover; }
+
+  // Remembers which app the user was last working in, so the keyboard can be
+  // handed back to exactly that window after they have clicked or typed in Hover.
+  public static void Track(uint hoverPid) {
+    hover = hoverPid;
+    if (timer != null) return;
+    timer = new Timer(delegate {
+      try { IntPtr fg = GetForegroundWindow(); if (Usable(fg)) last = fg; } catch { }
+    }, null, 0, 150);
+  }
+
+  // Makes a window the active one and confirms that it happened.
+  static bool Activate(IntPtr h) {
+    if (IsIconic(h)) ShowWindow(h, 9);
+    uint me = GetCurrentThreadId();
+    for (int attempt = 0; attempt < 4; attempt++) {
+      IntPtr fg = GetForegroundWindow();
+      if (fg != IntPtr.Zero && Owner(fg) == Owner(h)) return true;
+      uint fgThread = fg == IntPtr.Zero ? 0 : ThreadOf(fg);
+      uint target = ThreadOf(h);
+      // Windows only lets the thread that owns the keyboard give it away: join it for a moment.
+      bool a = fgThread != 0 && fgThread != me && AttachThreadInput(me, fgThread, true);
+      bool b = target != 0 && target != me && target != fgThread && AttachThreadInput(me, target, true);
+      BringWindowToTop(h);
+      SetForegroundWindow(h);
+      if (a) AttachThreadInput(me, fgThread, false);
+      if (b) AttachThreadInput(me, target, false);
+      Thread.Sleep(70);
+    }
+    IntPtr now = GetForegroundWindow();
+    return now != IntPtr.Zero && Owner(now) == Owner(h);
+  }
 
   // Makes sure keystrokes will go to the user's app, not to Hover's own window,
   // and returns the title of the window that will receive them.
   public static string Target(uint hoverPid) {
+    hover = hoverPid;
     IntPtr fg = GetForegroundWindow();
     if (fg == IntPtr.Zero || Owner(fg) == hoverPid) {
-      // Hover has the keyboard (the user just clicked in it): hand it to the app right behind.
-      IntPtr h = fg == IntPtr.Zero ? IntPtr.Zero : GetWindow(fg, 2);
-      while (h != IntPtr.Zero && !(IsWindowVisible(h) && !IsIconic(h) && Owner(h) != hoverPid && Title(h).Length > 0)) h = GetWindow(h, 2);
-      if (h != IntPtr.Zero) {
-        keybd_event(0x12, 0, 0, UIntPtr.Zero); keybd_event(0x12, 0, 2, UIntPtr.Zero);
-        SetForegroundWindow(h);
-        System.Threading.Thread.Sleep(120);
+      IntPtr h = Usable(last) ? last : IntPtr.Zero;
+      if (h == IntPtr.Zero) {
+        // No history yet: take the first ordinary window behind Hover.
+        h = fg == IntPtr.Zero ? IntPtr.Zero : GetWindow(fg, 2);
+        while (h != IntPtr.Zero && !(Usable(h) && !IsIconic(h) && Title(h).Length > 0)) h = GetWindow(h, 2);
       }
+      if (h != IntPtr.Zero) Activate(h);
       fg = GetForegroundWindow();
       if (fg == IntPtr.Zero || Owner(fg) == hoverPid) throw new Exception("No app has keyboard focus, so nothing was typed. Click inside the target app or field first, then try again.");
     }
+    last = fg;
     return Title(fg);
   }
 
+  static void Send(INPUT input) {
+    if (SendInput(1, new INPUT[] { input }, Marshal.SizeOf(typeof(INPUT))) == 0) throw new Exception(BLOCKED);
+  }
+  static void Mouse(uint flags, int data) {
+    var input = new INPUT(); input.type = 0; input.u.mi.flags = flags; input.u.mi.data = data; Send(input);
+  }
   static void Key(ushort vk, ushort scan, uint flags) {
-    var input = new INPUT[1];
-    input[0].type = 1; input[0].u.ki.vk = vk; input[0].u.ki.scan = scan; input[0].u.ki.flags = flags;
-    if (SendInput(1, input, Marshal.SizeOf(typeof(INPUT))) == 0)
-      throw new Exception("Windows blocked the keystrokes. This happens when the target app runs as administrator; Hover cannot type into those.");
+    var input = new INPUT(); input.type = 1; input.u.ki.vk = vk; input.u.ki.scan = scan; input.u.ki.flags = flags; Send(input);
+  }
+  // A real key press, with the hardware scan code that some apps insist on.
+  static void Vk(ushort vk, bool up) {
+    bool extended = (vk >= 0x21 && vk <= 0x28) || vk == 0x2D || vk == 0x2E || vk == 0x5B;
+    Key(vk, (ushort)MapVirtualKey(vk, 0), (uint)((up ? 2 : 0) | (extended ? 1 : 0)));
   }
 
-  // Types text as Unicode key events: works in any app and with any characters.
+  // Moves the pointer, checks it arrived and what is under it, and returns that window's title.
+  static IntPtr MoveTo(int x, int y, uint hoverPid) {
+    hover = hoverPid;
+    SetCursorPos(x, y);
+    Thread.Sleep(40);
+    POINT p;
+    if (!GetCursorPos(out p) || Math.Abs(p.x - x) > 2 || Math.Abs(p.y - y) > 2) {
+      SetCursorPos(x, y); Thread.Sleep(40);
+      if (!GetCursorPos(out p) || Math.Abs(p.x - x) > 2 || Math.Abs(p.y - y) > 2) throw new Exception("The pointer could not be moved to that position.");
+    }
+    IntPtr root = GetAncestor(WindowFromPoint(p), 2);
+    if (root != IntPtr.Zero && Owner(root) == hoverPid) throw new Exception("Hover's own window is covering that spot. Ask the user to move Hover, or use the keyboard instead.");
+    return root;
+  }
+
+  public static string Click(int x, int y, bool right, int count, uint hoverPid) {
+    IntPtr root = MoveTo(x, y, hoverPid);
+    for (int i = 0; i < count; i++) {
+      Mouse(right ? 0x0008u : 0x0002u, 0);
+      Thread.Sleep(30);
+      Mouse(right ? 0x0010u : 0x0004u, 0);
+      Thread.Sleep(70);
+    }
+    // The click normally makes that window the active one; remember it for the typing that follows.
+    if (Usable(root)) last = root;
+    return root == IntPtr.Zero ? "" : Title(root);
+  }
+
+  public static string Scroll(int x, int y, bool horizontal, int amount, uint hoverPid) {
+    IntPtr root = MoveTo(x, y, hoverPid);
+    Mouse(horizontal ? 0x1000u : 0x0800u, amount);
+    return root == IntPtr.Zero ? "" : Title(root);
+  }
+
+  public static void Chord(int[] modifiers, int key) {
+    foreach (int m in modifiers) { Vk((ushort)m, false); Thread.Sleep(15); }
+    Vk((ushort)key, false); Thread.Sleep(30); Vk((ushort)key, true);
+    for (int i = modifiers.Length - 1; i >= 0; i--) { Thread.Sleep(15); Vk((ushort)modifiers[i], true); }
+  }
+
+  // The key that produces a character on the current keyboard layout.
+  public static int CharKey(char c) { return VkKeyScan(c) & 0xFF; }
+
+  // Types text as Unicode key events: works with any characters and any keyboard layout.
   public static void TypeText(string text) {
     foreach (char c in text.Replace("\\r\\n", "\\n")) {
-      if (c == '\\n') { Key(0x0D, 0, 0); Key(0x0D, 0, 2); }
-      else if (c == '\\t') { Key(0x09, 0, 0); Key(0x09, 0, 2); }
+      if (c == '\\n') { Vk(0x0D, false); Vk(0x0D, true); }
+      else if (c == '\\t') { Vk(0x09, false); Vk(0x09, true); }
       else { Key(0, c, 4); Key(0, c, 6); }
-      System.Threading.Thread.Sleep(4);
+      Thread.Sleep(6);
     }
   }
 }
@@ -174,31 +273,30 @@ function powershell(script: string): Command {
 
 /** The PowerShell statements for one action, assuming the prelude has already run. */
 export function winBody(a: InputAction): string {
+  const pid = process.pid;
   switch (a.type) {
-    case 'click': {
-      const [down, up] = a.button === 'right' ? [0x08, 0x10] : [0x02, 0x04];
-      const one = `[HoverInput]::mouse_event(${down},0,0,0,[UIntPtr]::Zero); [HoverInput]::mouse_event(${up},0,0,0,[UIntPtr]::Zero); Start-Sleep -Milliseconds 60\n`;
-      return `[HoverInput]::SetCursorPos(${a.x},${a.y}) | Out-Null; Start-Sleep -Milliseconds 50\n${one.repeat(a.count)}`;
-    }
+    case 'click':
+      return `$HoverNote = [HoverInput]::Click(${a.x}, ${a.y}, $${a.button === 'right'}, ${a.count}, ${pid})\n`;
     case 'scroll': {
       const horizontal = a.direction === 'left' || a.direction === 'right';
       const sign = a.direction === 'up' || a.direction === 'right' ? 1 : -1;
-      return `[HoverInput]::SetCursorPos(${a.x},${a.y}) | Out-Null; Start-Sleep -Milliseconds 50\n[HoverInput]::mouse_event(${horizontal ? 0x1000 : 0x0800},0,0,${sign * 120 * a.amount},[UIntPtr]::Zero)\n`;
+      return `$HoverNote = [HoverInput]::Scroll(${a.x}, ${a.y}, $${horizontal}, ${sign * 120 * a.amount}, ${pid})\n`;
     }
     case 'type':
-      return `$HoverNote = [HoverInput]::Target(${process.pid})\n[HoverInput]::TypeText(${psQuote(a.text)})\n`;
+      return `$HoverNote = [HoverInput]::Target(${pid})\n[HoverInput]::TypeText(${psQuote(a.text)})\n`;
     case 'keys': {
       const named = WIN_VK[a.combo.key];
-      const vk = named !== undefined ? String(named) : `([HoverInput]::VkKeyScan([char]${a.combo.key.codePointAt(0)}) -band 0xFF)`;
+      const key = named !== undefined ? String(named) : `[HoverInput]::CharKey([char]${a.combo.key.codePointAt(0)})`;
       const mods = a.combo.modifiers.map((m) => WIN_MODIFIER_VK[m]);
-      const downs = mods.map((m) => `[HoverInput]::keybd_event(${m},0,0,[UIntPtr]::Zero)`);
-      const ups = [...mods].reverse().map((m) => `[HoverInput]::keybd_event(${m},0,2,[UIntPtr]::Zero)`);
-      return `$HoverNote = [HoverInput]::Target(${process.pid})\n$vk = [byte]${vk}\n${[...downs, '[HoverInput]::keybd_event($vk,0,0,[UIntPtr]::Zero)', '[HoverInput]::keybd_event($vk,0,2,[UIntPtr]::Zero)', ...ups].join('\n')}\n`;
+      return `$HoverNote = [HoverInput]::Target(${pid})\n[HoverInput]::Chord([int[]]@(${mods.join(',')}), ${key})\n`;
     }
     case 'openApp':
       return `Start-Process -FilePath ${psQuote(a.name)}\n`;
   }
 }
+
+/** Hands the keyboard back to the app the user was in. */
+const WIN_RELEASE = `[HoverInput]::Target(${process.pid}) | Out-Null\n`;
 
 const winScript = (a: InputAction) => PS_PRELUDE + winBody(a);
 
@@ -256,7 +354,8 @@ function run(cmd: Command, timeoutMs = 15_000): Promise<void> {
 // Starting PowerShell and compiling the user32 bindings takes around a second.
 // Doing that once and keeping the process open makes each later action take
 // milliseconds. Actions are sent to it base64-encoded, one per line.
-const PS_HOST = `${PS_PRELUDE}[Console]::Out.WriteLine('READY')
+const PS_HOST = `${PS_PRELUDE}[HoverInput]::Track(${process.pid})
+[Console]::Out.WriteLine('READY')
 while ($true) {
   $line = [Console]::In.ReadLine()
   if ($null -eq $line) { break }
@@ -358,14 +457,29 @@ export function warmUp(platform: NodeJS.Platform = process.platform): void {
   if (platform === 'win32' && !windowsHost.broken) void windowsHost.start().catch(() => undefined);
 }
 
+/**
+ * Windows: gives the keyboard back to the app the user was working in, when
+ * Hover's own window has it. Resolves false when that could not be done here.
+ */
+export async function releaseKeyboard(platform: NodeJS.Platform = process.platform): Promise<boolean> {
+  if (platform !== 'win32' || windowsHost.broken) return false;
+  try {
+    await windowsHost.run(WIN_RELEASE);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 /** Stops the Windows input helper. */
 export function shutDown(): void {
   windowsHost.stop();
 }
 
 /**
- * Performs one action. For keyboard actions on Windows, resolves with the title
- * of the window that received them, so the model is told where its typing went.
+ * Performs one action. On Windows, resolves with the title of the window that
+ * was clicked or that received the keystrokes, so the model is told where its
+ * input actually went.
  */
 export async function perform(action: InputAction, platform: NodeJS.Platform = process.platform): Promise<string | void> {
   if (platform === 'win32' && !windowsHost.broken) {

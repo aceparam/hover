@@ -1,7 +1,7 @@
 import path from 'node:path';
 import { app, BrowserWindow, globalShortcut, ipcMain, Menu, nativeImage, safeStorage, screen, shell, systemPreferences, Tray } from 'electron';
 import { PROVIDERS, type ApprovalDecision, type AppState, type PermissionStatus, type ProviderId, type Settings } from '../shared/types';
-import { inputControlStatus, perform, shutDown, warmUp, type InputAction } from './actions/drivers';
+import { inputControlStatus, perform, releaseKeyboard, shutDown, warmUp, type InputAction } from './actions/drivers';
 import { Agent } from './agent';
 import { OAuthError, OpenAIOAuth, signedOut } from './auth/openai-oauth';
 import { captureScreen } from './capture';
@@ -162,12 +162,26 @@ function updateTrayMenu(): void {
 
 /** Hands keyboard focus back to the app the user was in, keeping Hover visible but inert. */
 async function releaseFocus(): Promise<void> {
-  if (!win || !win.isFocused()) return;
+  if (!win) return;
+  if (process.platform === 'win32') {
+    // From here until the actions are over, clicking in Hover (Allow, Stop) must not
+    // take the keyboard away from the app being worked in.
+    win.setFocusable(false);
+    if (!win.isFocused()) return;
+    // Hand the keyboard straight back to the app the user was in.
+    if (await releaseKeyboard()) return;
+  }
+  if (!win.isFocused()) return;
   if (process.platform === 'darwin') app.hide();
   else win.hide();
   await delay(120);
   win.showInactive();
   await delay(80);
+}
+
+/** The actions are over: Hover can take the keyboard again when the user clicks in it. */
+function actionsEnded(): void {
+  if (process.platform === 'win32' && win && !win.isDestroyed()) win.setFocusable(true);
 }
 
 /** Converts desktop points (DIPs) to what the platform's input API expects. */
@@ -393,12 +407,17 @@ if (!app.requestSingleInstanceLock()) {
       emit: (event) => {
         if (win && !win.isDestroyed()) win.webContents.send('hover:chat', event);
         // An approval is waiting on the user: make sure they can see it.
-        if (event.type === 'approval-request' && win && !win.isVisible()) win.showInactive();
+        if (event.type === 'approval-request' && win) {
+          // Clicking Allow should not pull the keyboard out of the user's app.
+          if (process.platform === 'win32') win.setFocusable(false);
+          if (!win.isVisible()) win.showInactive();
+        }
       },
       capture: () => captureScreen(win),
       perform: performAction,
       openUrl: (url) => shell.openExternal(url),
       releaseFocus,
+      actionsEnded,
       platform: process.platform,
     });
 

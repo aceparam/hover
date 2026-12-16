@@ -19,6 +19,8 @@ export interface AgentDeps {
   openUrl(url: string): Promise<void>;
   /** Called before the first action of a batch so keyboard focus returns to the user's app. */
   releaseFocus(): Promise<void>;
+  /** Called when a run of actions is over (end of a turn, or of a live tool batch). */
+  actionsEnded?(): void;
   platform: NodeJS.Platform;
   delay?(ms: number): Promise<void>;
 }
@@ -102,8 +104,12 @@ export class Agent {
   }
 
   /** Runs tool calls with the same checks and approvals as a normal turn, without the follow-up screenshot. */
-  runLiveTools(calls: ToolCall[], offered: ToolDef[], signal: AbortSignal): Promise<ToolResult[]> {
-    return this.runTools(calls, offered, false, signal);
+  async runLiveTools(calls: ToolCall[], offered: ToolDef[], signal: AbortSignal): Promise<ToolResult[]> {
+    try {
+      return await this.runTools(calls, offered, false, signal);
+    } finally {
+      this.deps.actionsEnded?.();
+    }
   }
 
   private setTool(id: string, status: Extract<TranscriptItem, { kind: 'tool' }>['status'], detail?: string): void {
@@ -217,6 +223,7 @@ export class Agent {
       }
     } finally {
       this.abort = null;
+      this.deps.actionsEnded?.();
       this.deps.emit({ type: 'busy', busy: false });
     }
   }
@@ -273,13 +280,19 @@ export class Agent {
             await this.deps.releaseFocus();
             focusReleased = true;
           }
-          // Where keystrokes went, when the system can tell us. A window title is outside text: kept short and labelled.
+          // Where the input went, when the system can tell us. A window title is outside text: kept short and labelled.
           const target = ((await this.runAction(tool.name, input)) || '').replace(/\s+/g, ' ').trim().slice(0, 80);
           acted = acted || tool.name !== 'wait';
           screenshotInBatch = false;
-          results.push({ id: call.id, name: call.name, text: target ? `Keystrokes were sent to the window titled "${target}". If that is not the intended window, click the right place and repeat.` : 'Done.' });
+          const pointer = tool.name === 'click' || tool.name === 'scroll';
+          const note = !target
+            ? 'Done.'
+            : pointer
+              ? `Done, in the window titled "${target}". If that is not the window you meant, your coordinates are off: look at the screenshot again.`
+              : `Keystrokes were sent to the window titled "${target}". If that is not the intended window, click the right place and repeat.`;
+          results.push({ id: call.id, name: call.name, text: note });
           if (target) {
-            this.setTool(itemId, 'done', `Sent to: ${target}`);
+            this.setTool(itemId, 'done', `${pointer ? 'In' : 'Sent to'}: ${target}`);
             continue;
           }
         }
