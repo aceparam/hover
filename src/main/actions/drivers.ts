@@ -137,7 +137,12 @@ public static class HoverInput {
     if (timer != null) return;
     timer = new Timer(delegate {
       // Untitled foreground windows are the taskbar, the tray and pop-ups, not something to type into.
-      try { IntPtr fg = GetForegroundWindow(); if (Usable(fg) && Title(fg).Length > 0) last = fg; } catch { }
+      try {
+        IntPtr fg = GetForegroundWindow();
+        string now = fg == IntPtr.Zero ? "none" : (Owner(fg) == hover ? "Hover" : Title(fg));
+        if (now != seen) { seen = now; Note("front:" + now); }
+        if (Usable(fg) && Title(fg).Length > 0) last = fg;
+      } catch { }
     }, null, 0, 150);
   }
 
@@ -176,13 +181,17 @@ public static class HoverInput {
   }
 
   static string trace = "";
-  // What the last hand-over of the keyboard saw and did, for diagnosing wrong-window reports.
-  public static string Trace() { return trace; }
+  static string history = "";
+  static string seen = "";
+  static void Note(string s) { lock (typeof(HoverInput)) { history += " | " + (Environment.TickCount % 100000) + " " + s; if (history.Length > 1500) history = history.Substring(history.Length - 1500); } }
+  // What recent hand-overs of the keyboard saw and did, for diagnosing wrong-window reports.
+  public static string Trace() { Note(trace); string h = history; history = ""; return h; }
 
   public static string Target(uint hoverPid) {
     hover = hoverPid;
     IntPtr fg = GetForegroundWindow();
-    trace = "front=[" + Title(fg) + "] lastUsed=[" + (Usable(last) ? Title(last) : "none") + "]";
+    if (trace.Length > 0) Note(trace);
+    trace = "front=[" + Title(fg) + (fg != IntPtr.Zero && Owner(fg) == hoverPid ? " (Hover)" : "") + "] lastUsed=[" + (Usable(last) ? Title(last) : "none") + "]";
     // The taskbar or a pop-up in front (after a click on the tray icon, say) counts as no app at all.
     bool shell = fg != IntPtr.Zero && Owner(fg) != hoverPid && Title(fg).Length == 0 && fg != last;
     if (fg == IntPtr.Zero || Owner(fg) == hoverPid || shell) {
