@@ -167,11 +167,10 @@ async function releaseFocus(): Promise<void> {
     // Hand the keyboard straight back to the app the user was in. This comes first:
     // if Hover simply stopped accepting focus, Windows would pick the next window
     // itself, which is the topmost one rather than the one the user was using.
-    const handed = await releaseKeyboard();
-    // From here until the actions are over, clicking in Hover (Allow, Stop) must not
-    // take the keyboard away from the app being worked in.
-    if (!win.isDestroyed()) win.setFocusable(false);
-    if (handed) return;
+    // Hover's window is deliberately left able to take focus: switching that off also
+    // removes its taskbar button, and Windows answers by moving the foreground around.
+    // Every keyboard action hands the keyboard back again just before it types.
+    if (await releaseKeyboard()) return;
   }
   if (!win.isFocused()) return;
   if (process.platform === 'darwin') app.hide();
@@ -179,11 +178,6 @@ async function releaseFocus(): Promise<void> {
   await delay(120);
   win.showInactive();
   await delay(80);
-}
-
-/** The actions are over: Hover can take the keyboard again when the user clicks in it. */
-function actionsEnded(): void {
-  if (process.platform === 'win32' && win && !win.isDestroyed()) win.setFocusable(true);
 }
 
 /** Converts desktop points (DIPs) to what the platform's input API expects. */
@@ -410,13 +404,6 @@ if (!app.requestSingleInstanceLock()) {
         if (win && !win.isDestroyed()) win.webContents.send('hover:chat', event);
         // An approval is waiting on the user: make sure they can see it.
         if (event.type === 'approval-request' && win) {
-          // Clicking Allow should not pull the keyboard out of the user's app.
-          if (process.platform === 'win32') {
-            const w = win;
-            void releaseKeyboard().finally(() => {
-              if (!w.isDestroyed()) w.setFocusable(false);
-            });
-          }
           if (!win.isVisible()) win.showInactive();
         }
       },
@@ -424,7 +411,6 @@ if (!app.requestSingleInstanceLock()) {
       perform: performAction,
       openUrl: (url) => shell.openExternal(url),
       releaseFocus,
-      actionsEnded,
       platform: process.platform,
     });
 
