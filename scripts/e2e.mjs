@@ -162,7 +162,7 @@ $f.Controls.Add($t)
     const notepad = { kill() {} };
     const ps = (script) =>
       new Promise((resolve) => {
-        const child = spawn('powershell.exe', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-Command', script]);
+        const child = spawn('powershell.exe', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-EncodedCommand', Buffer.from(`$ProgressPreference = 'SilentlyContinue'\n${script}`, 'utf16le').toString('base64')]);
         let out = '';
         child.stdout.on('data', (d) => (out += d));
         child.stderr.on('data', (d) => (out += d));
@@ -243,7 +243,10 @@ $f.Controls.Add($t)
         return { focusable: w.isFocusable(), focused: w.isFocused() };
       });
       assert.equal(after.focusable, true, 'Hover accepts the keyboard again once the actions are over');
-      assert.equal(after.focused, false, 'the keyboard stayed in Notepad');
+      const front = await ps(`Add-Type -Namespace W -Name F -MemberDefinition '[DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow(); [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr h, out uint p);'
+$p = 0; [void][W.F]::GetWindowThreadProcessId([W.F]::GetForegroundWindow(), [ref]$p); (Get-Process -Id $p).ProcessName`);
+      console.log(`after the actions: front app is ${JSON.stringify(front)}, Hover reports focused=${after.focused}`);
+      assert.match(String(front), /notepad/i, 'the keyboard stayed in Notepad');
       step(`typing lands in real Notepad, not in Hover or another on-top window (Hover had the keyboard: ${focused})`);
     } finally {
       notepad.kill();
