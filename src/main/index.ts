@@ -164,12 +164,14 @@ function updateTrayMenu(): void {
 async function releaseFocus(): Promise<void> {
   if (!win) return;
   if (process.platform === 'win32') {
+    // Hand the keyboard straight back to the app the user was in. This comes first:
+    // if Hover simply stopped accepting focus, Windows would pick the next window
+    // itself, which is the topmost one rather than the one the user was using.
+    const handed = await releaseKeyboard();
     // From here until the actions are over, clicking in Hover (Allow, Stop) must not
     // take the keyboard away from the app being worked in.
-    win.setFocusable(false);
-    if (!win.isFocused()) return;
-    // Hand the keyboard straight back to the app the user was in.
-    if (await releaseKeyboard()) return;
+    if (!win.isDestroyed()) win.setFocusable(false);
+    if (handed) return;
   }
   if (!win.isFocused()) return;
   if (process.platform === 'darwin') app.hide();
@@ -409,7 +411,12 @@ if (!app.requestSingleInstanceLock()) {
         // An approval is waiting on the user: make sure they can see it.
         if (event.type === 'approval-request' && win) {
           // Clicking Allow should not pull the keyboard out of the user's app.
-          if (process.platform === 'win32') win.setFocusable(false);
+          if (process.platform === 'win32') {
+            const w = win;
+            void releaseKeyboard().finally(() => {
+              if (!w.isDestroyed()) w.setFocusable(false);
+            });
+          }
           if (!win.isVisible()) win.showInactive();
         }
       },
