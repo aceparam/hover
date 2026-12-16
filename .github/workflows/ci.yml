@@ -37,6 +37,10 @@ jobs:
           sudo apt-get install -y xvfb xdotool xterm
           npm install --no-save playwright
           xvfb-run -a -s "-screen 0 1280x800x24" npm run e2e
+      - name: End-to-end again on a high-DPI display (200%)
+        run: xvfb-run -a -s "-screen 0 2560x1600x24" npm run e2e
+        env:
+          HOVER_E2E_SCALE: 2
 
   windows:
     runs-on: windows-latest
@@ -67,3 +71,7 @@ jobs:
           name: windows-e2e-screenshots
           path: e2e-shots
           if-no-files-found: ignore
+      - name: End-to-end again at 150% display scaling
+        run: npm run e2e
+        env:
+          HOVER_E2E_SCALE: 1.5

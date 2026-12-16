@@ -8,11 +8,16 @@ import { type ChatSession, type ImageData, type Provider, type SeedMessage, type
 
 const MAX_STEPS = 40;
 
+function describeDisplay(display?: { index: number; count: number }): string {
+  return display && display.count > 1 ? `display ${display.index} of ${display.count}` : 'the screen';
+}
+
 export interface AgentDeps {
   getSettings(): Settings;
   getProvider(id: ProviderId): Provider;
   emit(event: ChatEvent): void;
-  capture(): Promise<{ image: ImageData; frame: ScreenFrame }>;
+  /** Captures a display: the given one (1 = leftmost), else the one the user is working on. */
+  capture(display?: number): Promise<{ image: ImageData; frame: ScreenFrame; display?: { index: number; count: number } }>;
   /** Performs a mouse/keyboard action. Coordinates are desktop points. */
   /** May resolve with the title of the window that received keystrokes. */
   perform(action: InputAction): Promise<string | void>;
@@ -64,6 +69,8 @@ export class Agent {
   private approvals = new Map<string, (d: ApprovalDecision) => void>();
   private allowAllThisChat = false;
   private lastFrame: ScreenFrame | null = null;
+  /** The display the model asked to look at, kept for the rest of the turn. */
+  private pinnedDisplay: number | undefined;
   private delay: (ms: number) => Promise<void>;
 
   constructor(private deps: AgentDeps) {
@@ -174,12 +181,17 @@ export class Agent {
       const session = this.session;
 
       let screenshot: ImageData | undefined;
+      let displayNote = '';
       let screenOn = settings.screenAccess;
       if (screenOn) {
         try {
+          this.pinnedDisplay = undefined;
           const shot = await this.deps.capture();
           screenshot = shot.image;
           this.lastFrame = shot.frame;
+          if (shot.display && shot.display.count > 1) {
+            displayNote = `\n\n[Hover: the attached screenshot is display ${shot.display.index} of ${shot.display.count}, numbered from the left. take_screenshot can show another one.]`;
+          }
         } catch (err) {
           screenOn = false;
           this.push({ kind: 'error', id: crypto.randomUUID(), text: err instanceof UserFacingError ? err.message : 'Hover could not capture the screen; continuing without it.' });
@@ -187,7 +199,7 @@ export class Agent {
       }
 
       this.push({ kind: 'user', id: crypto.randomUUID(), text: trimmed, screenshot: Boolean(screenshot) });
-      session.addUser(trimmed, screenshot);
+      session.addUser(trimmed + displayNote, screenshot);
 
       const toolOpts = { screen: screenOn, actions: settings.actionsEnabled };
       const tools = availableTools(toolOpts);
@@ -271,10 +283,16 @@ export class Agent {
 
       try {
         if (tool.name === 'take_screenshot') {
-          const shot = await this.deps.capture();
+          const wanted = typeof input.display === 'number' ? input.display : this.pinnedDisplay;
+          const shot = await this.deps.capture(wanted);
+          if (typeof input.display === 'number' && shot.display && shot.display.index !== input.display) {
+            throw new Error(`There is no display ${input.display}. There ${shot.display.count === 1 ? 'is 1 display' : `are ${shot.display.count} displays`}.`);
+          }
+          // Keep looking at the display the model chose until the turn ends.
+          if (typeof input.display === 'number') this.pinnedDisplay = input.display;
           this.lastFrame = shot.frame;
           screenshotInBatch = true;
-          results.push({ id: call.id, name: call.name, text: 'Screenshot of the screen now.', image: shot.image });
+          results.push({ id: call.id, name: call.name, text: `Screenshot of ${describeDisplay(shot.display)} now.`, image: shot.image });
         } else {
           if (tool.name !== 'wait' && !focusReleased) {
             await this.deps.releaseFocus();
@@ -310,10 +328,10 @@ export class Agent {
       if (last) {
         try {
           await this.delay(SETTLE_MS);
-          const shot = await this.deps.capture();
+          const shot = await this.deps.capture(this.pinnedDisplay);
           this.lastFrame = shot.frame;
           last.image = shot.image;
-          last.text = `${last.text} The attached screenshot shows the screen after this action.`;
+          last.text = `${last.text} The attached screenshot shows ${describeDisplay(shot.display)} after this action.`;
         } catch {
           /* the action still succeeded; the model can call take_screenshot */
         }

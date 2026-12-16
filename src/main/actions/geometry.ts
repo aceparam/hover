@@ -58,3 +58,62 @@ export function toDesktopPoint(frame: ScreenFrame, x: number, y: number): { x: n
     y: Math.round(frame.bounds.y + ((cy + 0.5) * frame.bounds.height) / frame.image.height),
   };
 }
+
+export interface Rect {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+}
+
+/** Displays in the order they are numbered for the model: left to right, then top to bottom. */
+export function orderDisplays<T extends { bounds: Rect }>(displays: T[]): T[] {
+  return [...displays].sort((a, b) => a.bounds.x - b.bounds.x || a.bounds.y - b.bounds.y);
+}
+
+function overlap(a: Rect, b: Rect): number {
+  const w = Math.min(a.x + a.width, b.x + b.width) - Math.max(a.x, b.x);
+  const h = Math.min(a.y + a.height, b.y + b.height) - Math.max(a.y, b.y);
+  return w > 0 && h > 0 ? w * h : 0;
+}
+
+function distance(r: Rect, p: { x: number; y: number }): number {
+  const dx = Math.max(r.x - p.x, 0, p.x - (r.x + r.width - 1));
+  const dy = Math.max(r.y - p.y, 0, p.y - (r.y + r.height - 1));
+  return dx * dx + dy * dy;
+}
+
+/**
+ * Picks the display to capture, as an index into `displays`: the one asked for
+ * (1-based), else the one holding most of the window the user is working in,
+ * else the one under the pointer.
+ */
+export function chooseDisplay(displays: { bounds: Rect }[], opts: { requested?: number; activeWindow?: Rect | null; cursor: { x: number; y: number } }): number {
+  if (opts.requested !== undefined && Number.isInteger(opts.requested) && opts.requested >= 1 && opts.requested <= displays.length) return opts.requested - 1;
+  if (opts.activeWindow) {
+    let best = -1;
+    let area = 0;
+    displays.forEach((d, i) => {
+      const a = overlap(d.bounds, opts.activeWindow!);
+      if (a > area) [best, area] = [i, a];
+    });
+    if (best >= 0) return best;
+  }
+  let nearest = 0;
+  displays.forEach((d, i) => {
+    if (distance(d.bounds, opts.cursor) < distance(displays[nearest]!.bounds, opts.cursor)) nearest = i;
+  });
+  return nearest;
+}
+
+/**
+ * Finds the capture source for a display. Sources normally carry the display's
+ * id; when they do not, they are listed in the same order as the displays.
+ */
+export function matchSource(sourceDisplayIds: string[], displayIds: number[], wanted: number): number {
+  const byId = sourceDisplayIds.indexOf(String(wanted));
+  if (byId >= 0) return byId;
+  const position = displayIds.indexOf(wanted);
+  if (sourceDisplayIds.length === displayIds.length && position >= 0) return position;
+  return sourceDisplayIds.length === 1 ? 0 : -1;
+}

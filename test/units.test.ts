@@ -3,7 +3,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { buildCommand, inputControlStatus } from '../src/main/actions/drivers';
-import { fitSize, toDesktopPoint } from '../src/main/actions/geometry';
+import { fitSize, chooseDisplay, matchSource, orderDisplays, toDesktopPoint } from '../src/main/actions/geometry';
 import { parseCombo } from '../src/main/actions/keys';
 import { availableTools, summarize, TOOLS, validateInput } from '../src/main/actions/tools';
 import { Store } from '../src/main/store';
@@ -244,5 +244,47 @@ describe('spoken replies', () => {
     expect(isEcho('opened Notepad and type the note anything', spoken)).toBe(true);
     expect(isEcho('No, close it and open the calculator instead', spoken)).toBe(false);
     expect(isEcho('stop talking please', '')).toBe(false);
+  });
+});
+
+describe('several displays', () => {
+  // A 4K laptop panel at 200% on the left, a 1080p monitor above-right, a portrait one further right.
+  const laptop = { id: 11, bounds: { x: -1920, y: 0, width: 1920, height: 1080 } };
+  const main = { id: 7, bounds: { x: 0, y: 0, width: 1920, height: 1080 } };
+  const tall = { id: 9, bounds: { x: 1920, y: -400, width: 1080, height: 1920 } };
+  const ordered = orderDisplays([main, tall, laptop]);
+
+  it('numbers displays from the left', () => {
+    expect(ordered.map((d) => d.id)).toEqual([11, 7, 9]);
+  });
+
+  it('captures the display that was asked for', () => {
+    expect(chooseDisplay(ordered, { requested: 3, activeWindow: laptop.bounds, cursor: { x: 5, y: 5 } })).toBe(2);
+  });
+
+  it('otherwise captures the display holding most of the active window, not the one under the pointer', () => {
+    // A maximised window spills a few pixels onto the neighbours.
+    const maximised = { x: -8, y: -8, width: 1936, height: 1056 };
+    expect(chooseDisplay(ordered, { activeWindow: maximised, cursor: { x: -500, y: 300 } })).toBe(1);
+    expect(chooseDisplay(ordered, { activeWindow: { x: -1500, y: 100, width: 800, height: 600 }, cursor: { x: 2000, y: 0 } })).toBe(0);
+  });
+
+  it('falls back to the pointer, including off-screen positions and bad requests', () => {
+    expect(chooseDisplay(ordered, { cursor: { x: 2500, y: 1000 } })).toBe(2);
+    expect(chooseDisplay(ordered, { activeWindow: { x: 9000, y: 9000, width: 10, height: 10 }, cursor: { x: -100, y: 50 } })).toBe(0);
+    expect(chooseDisplay(ordered, { requested: 4, cursor: { x: 100, y: 2000 } })).toBe(1);
+    expect(chooseDisplay(ordered, { requested: 1.5, cursor: { x: 100, y: 100 } })).toBe(1);
+  });
+
+  it('maps clicks onto displays left of or above the main one', () => {
+    expect(toDesktopPoint({ image: { width: 960, height: 540 }, bounds: laptop.bounds }, 0, 0)).toEqual({ x: -1919, y: 1 });
+    expect(toDesktopPoint({ image: { width: 540, height: 960 }, bounds: tall.bounds }, 539, 959)).toEqual({ x: 2999, y: 1519 });
+  });
+
+  it('matches a capture source to its display, and refuses to guess', () => {
+    expect(matchSource(['7', '9', '11'], [7, 9, 11], 9)).toBe(1);
+    expect(matchSource(['', '', ''], [7, 9, 11], 11)).toBe(2);
+    expect(matchSource([''], [7], 7)).toBe(0);
+    expect(matchSource(['', ''], [7, 9, 11], 9)).toBe(-1);
   });
 });

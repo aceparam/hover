@@ -24,8 +24,9 @@ export const TOOLS: ToolDef[] = [
   {
     name: 'take_screenshot',
     group: 'screen',
-    description: "Capture the user's screen as it is right now. Call this after acting to check the result before the next step.",
-    parameters: obj({}, []),
+    description:
+      "Capture the user's screen as it is right now. Call this after acting to check the result before the next step. With more than one display you get the one the user is working on; pass display to look at another. Clicks always refer to the most recent screenshot.",
+    parameters: obj({ display: { type: 'integer', description: 'Optional. Which display to capture when there are several: 1 is the leftmost.' } }, []),
   },
   {
     name: 'click',
@@ -129,7 +130,7 @@ export function summarize(name: string, input: ToolInput): string {
   };
   switch (name) {
     case 'take_screenshot':
-      return 'Look at the screen';
+      return typeof input.display === 'number' ? `Look at display ${input.display}` : 'Look at the screen';
     case 'click':
       return `${input.count === 2 ? 'Double-click' : input.button === 'right' ? 'Right-click' : 'Click'} at (${input.x}, ${input.y})`;
     case 'scroll':

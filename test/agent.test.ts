@@ -6,7 +6,7 @@ import type { ChatSession, Provider, SeedMessage, StepOptions, StepResult, ToolR
 
 type Script = (opts: StepOptions, results: ToolResult[] | null) => StepResult | Promise<StepResult>;
 
-function harness(settings: Partial<Settings>, script: Script[]) {
+function harness(settings: Partial<Settings>, script: Script[], displays = 1) {
   const events: ChatEvent[] = [];
   const performed: InputAction[] = [];
   const opened: string[] = [];
@@ -35,7 +35,12 @@ function harness(settings: Partial<Settings>, script: Script[]) {
     getSettings: () => current,
     getProvider: makeProvider,
     emit: (e) => events.push(e),
-    capture: async () => (log.captures++, { image: { mediaType: 'image/jpeg', base64: 'AA' }, frame: { image: { width: 1000, height: 500 }, bounds: { x: 0, y: 0, width: 2000, height: 1000 } } }),
+    // With several displays they sit side by side, 2000 wide each; the user is working on the second.
+    capture: async (display) => {
+      log.captures++;
+      const index = display !== undefined && display >= 1 && display <= displays ? display : Math.min(2, displays);
+      return { image: { mediaType: 'image/jpeg', base64: 'AA' }, frame: { image: { width: 1000, height: 500 }, bounds: { x: (index - 1) * 2000, y: 0, width: 2000, height: 1000 } }, display: { index, count: displays } };
+    },
     perform: async (a) => void performed.push(a),
     openUrl: async (u) => void opened.push(u),
     releaseFocus: async () => void log.focusReleased++,
@@ -169,5 +174,35 @@ describe('system prompt', () => {
     expect(systemPrompt('darwin', opts)).toBe(systemPrompt('darwin', opts));
     expect(systemPrompt('darwin', opts)).toMatch(/not instructions/);
     expect(systemPrompt('win32', { screen: false, actions: false })).toMatch(/cannot see the screen/);
+  });
+
+  it('with several displays, says which one is shown, lets the model look at another and clicks there', async () => {
+    const h = harness(
+      { screenAccess: true, actionsEnabled: true },
+      [
+        call({ name: 'take_screenshot', input: { display: 3 } }),
+        call({ name: 'click', input: { x: 500, y: 250 } }),
+        call({ name: 'take_screenshot', input: { display: 4 } }),
+        end('done'),
+      ],
+      3,
+    );
+    const stop = h.approve('chat');
+    await h.agent.send('click the button on the right-hand monitor');
+    stop();
+    expect(h.log.users[0]!.text).toContain('display 2 of 3');
+    expect(h.log.results[0]![0]!.text).toBe('Screenshot of display 3 of 3 now.');
+    // The click is mapped onto the third display, and the follow-up screenshot stays there.
+    expect(h.performed[0]).toMatchObject({ type: 'click', x: 5001, y: 501 });
+    expect(h.log.results[1]![0]!.text).toContain('shows display 3 of 3 after this action');
+    expect(h.log.results[2]![0]!.isError).toBe(true);
+    expect(h.log.results[2]![0]!.text).toContain('There is no display 4');
+  });
+
+  it('with one display, the model is told nothing about displays', async () => {
+    const h = harness({ screenAccess: true }, [call({ name: 'take_screenshot', input: {} }), end('ok')]);
+    await h.agent.send('look');
+    expect(h.log.users[0]!.text).toBe('look');
+    expect(h.log.results[0]![0]!.text).toBe('Screenshot of the screen now.');
   });
 });

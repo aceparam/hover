@@ -91,6 +91,7 @@ const PS_PRELUDE = `${PS_STRICT}Add-Type @"
 using System; using System.Text; using System.Threading; using System.Runtime.InteropServices;
 public static class HoverInput {
   [StructLayout(LayoutKind.Sequential)] struct POINT { public int x; public int y; }
+  [StructLayout(LayoutKind.Sequential)] struct RECT { public int left; public int top; public int right; public int bottom; }
   [StructLayout(LayoutKind.Sequential)] struct MOUSEINPUT { public int dx; public int dy; public int data; public uint flags; public uint time; public IntPtr extra; }
   [StructLayout(LayoutKind.Sequential)] struct KEYBDINPUT { public ushort vk; public ushort scan; public uint flags; public uint time; public IntPtr extra; }
   [StructLayout(LayoutKind.Explicit)] struct InputUnion { [FieldOffset(0)] public MOUSEINPUT mi; [FieldOffset(0)] public KEYBDINPUT ki; }
@@ -109,6 +110,7 @@ public static class HoverInput {
   [DllImport("user32.dll")] static extern bool IsWindow(IntPtr h);
   [DllImport("user32.dll")] static extern bool IsWindowVisible(IntPtr h);
   [DllImport("user32.dll")] static extern bool IsIconic(IntPtr h);
+  [DllImport("user32.dll")] static extern bool GetWindowRect(IntPtr h, out RECT r);
   [DllImport("user32.dll")] static extern IntPtr GetWindow(IntPtr h, uint cmd);
   [DllImport("user32.dll")] static extern IntPtr GetAncestor(IntPtr h, uint flags);
   [DllImport("user32.dll")] static extern IntPtr WindowFromPoint(POINT p);
@@ -162,6 +164,16 @@ public static class HoverInput {
 
   // Makes sure keystrokes will go to the user's app, not to Hover's own window,
   // and returns the title of the window that will receive them.
+  // Where the app the user is working in sits on the desktop, in physical pixels: "left,top,width,height".
+  public static string ActiveRect(uint hoverPid) {
+    hover = hoverPid;
+    IntPtr h = GetForegroundWindow();
+    if (!Usable(h)) h = last;
+    RECT r;
+    if (!Usable(h) || IsIconic(h) || !GetWindowRect(h, out r)) return "";
+    return r.left + "," + r.top + "," + (r.right - r.left) + "," + (r.bottom - r.top);
+  }
+
   public static string Target(uint hoverPid) {
     hover = hoverPid;
     IntPtr fg = GetForegroundWindow();
@@ -468,6 +480,20 @@ export async function releaseKeyboard(platform: NodeJS.Platform = process.platfo
     return true;
   } catch {
     return false;
+  }
+}
+
+/**
+ * Windows: the bounds, in physical pixels, of the window the user is working
+ * in. Null elsewhere, or when there is none or the helper is not available.
+ */
+export async function activeWindowRect(platform: NodeJS.Platform = process.platform): Promise<{ x: number; y: number; width: number; height: number } | null> {
+  if (platform !== 'win32' || windowsHost.broken) return null;
+  try {
+    const [x = NaN, y = NaN, width = NaN, height = NaN] = (await windowsHost.run(`$HoverNote = [HoverInput]::ActiveRect(${process.pid})\n`)).split(',').map(Number);
+    return [x, y, width, height].every(Number.isFinite) && width > 0 && height > 0 ? { x, y, width, height } : null;
+  } catch {
+    return null;
   }
 }
 

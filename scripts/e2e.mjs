@@ -53,7 +53,8 @@ const waitFor = async (check, what) => {
 const app = await electron.launch({
   executablePath: electronPath,
   // A recorded sentence stands in for the microphone.
-  args: ['.', '--no-sandbox', '--use-fake-device-for-media-stream', `--use-file-for-fake-audio-capture=${path.resolve('test/fixtures/speech.wav')}%noloop`],
+  // HOVER_E2E_SCALE runs everything as on a high-DPI display (for example 2 for 200%).
+  args: ['.', '--no-sandbox', ...(process.env.HOVER_E2E_SCALE ? [`--force-device-scale-factor=${process.env.HOVER_E2E_SCALE}`] : []), '--use-fake-device-for-media-stream', `--use-file-for-fake-audio-capture=${path.resolve('test/fixtures/speech.wav')}%noloop`],
   env: { ...process.env, HOVER_E2E: '1', HOVER_E2E_FAKE: '1', HOVER_USER_DATA: path.join(tmp, 'data'), HOVER_E2E_LIVE_URL: `http://127.0.0.1:${liveHttp.address().port}` },
 });
 let failed = false;
