@@ -149,7 +149,7 @@ describe('store', () => {
 });
 
 // ---------- voice ----------
-import { cleanTranscript, FRAME, SpeechSegmenter, stripWakeWord } from '../src/renderer/speech-segmenter';
+import { cleanTranscript, collapseRepeats, FRAME, sameRequest, SpeechSegmenter, stripWakeWord } from '../src/renderer/speech-segmenter';
 
 describe('speech segmenter', () => {
   const samples = (e: ReturnType<SpeechSegmenter['push']> | undefined) => (e?.type === 'utterance' ? e.audio.length : -1);
@@ -352,5 +352,30 @@ describe('quick thinking for Gemini', () => {
     expect(quickThinking('models/gemini-4-pro')).toEqual({ thinkingLevel: 'LOW' });
     expect(quickThinking('gemini-2.0-flash')).toBeUndefined();
     expect(quickThinking('gemma-3-27b-it')).toBeUndefined();
+  });
+});
+
+describe('live transcripts', () => {
+  it('keeps a phrase once when the recogniser got stuck repeating it', () => {
+    expect(collapseRepeats('And so my fellow Americans and so my fellow Americans and so my fellow Americans')).toBe('And so my fellow Americans');
+    expect(collapseRepeats('And so my fellow Americans and so my Fellow Americans and')).toBe('And so my fellow Americans');
+    expect(collapseRepeats('open the settings and open the browser')).toBe('open the settings and open the browser');
+    expect(collapseRepeats('no no no')).toBe('no no no');
+    expect(collapseRepeats('scroll down')).toBe('scroll down');
+  });
+
+  it('treats transcripts that differ only in case and punctuation as the same request', () => {
+    expect(sameRequest('Open the settings.', 'open the settings')).toBe(true);
+    expect(sameRequest('Open the settings', 'open the settings and turn on dark mode')).toBe(false);
+  });
+
+  it('offers the utterance so far only while someone is speaking', () => {
+    const segmenter = new SpeechSegmenter();
+    const frame = new Float32Array(FRAME);
+    expect(segmenter.snapshot()).toBeNull();
+    for (let i = 0; i < 20; i++) segmenter.push(frame, 0.9);
+    expect(segmenter.snapshot()?.audio.length).toBe(20 * FRAME);
+    for (let i = 0; i < 40; i++) segmenter.push(frame, 0.01);
+    expect(segmenter.snapshot()).toBeNull();
   });
 });

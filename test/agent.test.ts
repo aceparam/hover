@@ -10,7 +10,7 @@ function harness(settings: Partial<Settings>, script: Script[], displays = 1) {
   const events: ChatEvent[] = [];
   const performed: InputAction[] = [];
   const opened: string[] = [];
-  const log = { users: [] as { text: string; image: boolean }[], results: [] as ToolResult[][], tools: [] as string[][], seeds: [] as SeedMessage[][], captures: 0, focusReleased: 0, marks: [] as unknown[], systems: [] as string[], fast: [] as unknown[], schemas: [] as string[] };
+  const log = { users: [] as { text: string; image: boolean }[], results: [] as ToolResult[][], tools: [] as string[][], seeds: [] as SeedMessage[][], captures: 0, focusReleased: 0, marks: [] as unknown[], systems: [] as string[], undone: 0, fast: [] as unknown[], schemas: [] as string[] };
   let stepIndex = 0;
   const makeProvider = (id: Provider['id']): Provider => ({
     id,
@@ -23,6 +23,10 @@ function harness(settings: Partial<Settings>, script: Script[], displays = 1) {
         model,
         addUser: (text, image) => void log.users.push({ text, image: Boolean(image) }),
         addToolResults: (r) => void (log.results.push(r), (last = r)),
+        checkpoint: () => {
+          const users = log.users.length;
+          return () => void (log.users.length = users, log.undone++);
+        },
         step: async (opts) => {
           log.tools.push(opts.tools.map((t) => t.name));
           log.systems.push(opts.system);
@@ -272,5 +276,92 @@ describe('system prompt', () => {
     await noAct.agent.send('undo');
     expect(noAct.log.users.length).toBe(1);
     expect(noAct.log.fast).toEqual([true]);
+  });
+});
+
+describe('planning while the user speaks', () => {
+  const settle = () => new Promise((r) => setTimeout(r, 20));
+
+  it('starts on a draft silently and takes it over when the same words are sent', async () => {
+    const h = harness({ screenAccess: true }, [end('It is a spreadsheet.')]);
+    h.agent.prepare('what is on my screen');
+    await settle();
+    // The model has already answered, but nothing is shown and Hover is not busy.
+    expect(h.log.tools.length).toBe(1);
+    expect(h.events).toEqual([]);
+    expect(h.agent.getTranscript()).toEqual([]);
+    await h.agent.send('What is on my screen?');
+    expect(h.log.tools.length).toBe(1);
+    expect(h.log.captures).toBe(1);
+    expect(h.agent.getTranscript().map((i) => [i.kind, 'text' in i ? i.text : ''])).toEqual([
+      ['user', 'What is on my screen?'],
+      ['assistant', 'It is a spreadsheet.'],
+    ]);
+  });
+
+  it('never runs a tool from a draft until the request is really sent', async () => {
+    const h = harness({ actionsEnabled: true }, [call({ name: 'type_text', input: { text: 'hi' } }), end('typed')]);
+    h.agent.prepare('type hi');
+    await settle();
+    expect(h.performed).toEqual([]);
+    expect(h.events).toEqual([]);
+    const stop = h.approve('once');
+    await h.agent.send('type hi');
+    stop();
+    expect(h.performed).toEqual([{ type: 'type', text: 'hi' }]);
+    expect(h.log.tools.length).toBe(2);
+  });
+
+  it('throws the draft away, conversation included, when the user says something else', async () => {
+    const h = harness({}, [end('first'), end('draft answer'), end('real answer')]);
+    await h.agent.send('hello');
+    h.agent.prepare('open the settings');
+    await settle();
+    expect(h.log.users.map((u) => u.text)).toEqual(['hello', 'open the settings']);
+    await h.agent.send('open the settings and turn on dark mode');
+    expect(h.log.undone).toBe(1);
+    expect(h.log.users.map((u) => u.text)).toEqual(['hello', 'open the settings and turn on dark mode']);
+    expect(h.agent.getTranscript().map((i) => ('text' in i ? i.text : ''))).toEqual(['hello', 'first', 'open the settings and turn on dark mode', 'real answer']);
+  });
+
+  it('replaces an older draft with a newer one, and drops it on stop', async () => {
+    const h = harness({}, [end('a'), end('b'), end('c')]);
+    h.agent.prepare('one');
+    h.agent.prepare('one two');
+    await settle();
+    // Only the latest guess reached the model.
+    expect(h.log.users.map((u) => u.text)).toEqual(['one two']);
+    h.agent.stop();
+    await settle();
+    await h.agent.send('one two');
+    expect(h.log.tools.length).toBe(2);
+    expect(h.agent.getTranscript().at(-1)).toMatchObject({ kind: 'assistant', text: 'b' });
+  });
+
+  it('does nothing when the setting is off, for instant commands, or while busy', async () => {
+    const off = harness({ planAhead: false }, [end('x')]);
+    off.agent.prepare('hello');
+    await settle();
+    expect(off.log.tools.length).toBe(0);
+    const instant = harness({ actionsEnabled: true }, []);
+    instant.agent.prepare('scroll down');
+    await settle();
+    expect(instant.log.tools.length).toBe(0);
+  });
+
+  it('falls back to a normal request when the draft fails', async () => {
+    let calls = 0;
+    const h = harness({}, [
+      () => {
+        calls++;
+        throw new Error('network');
+      },
+      end('ok'),
+    ]);
+    h.agent.prepare('hello');
+    await settle();
+    await h.agent.send('hello');
+    expect(calls).toBe(1);
+    expect(h.agent.getTranscript().map((i) => ('text' in i ? i.text : ''))).toEqual(['hello', 'ok']);
   });
 });

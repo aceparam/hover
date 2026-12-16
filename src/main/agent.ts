@@ -5,7 +5,7 @@ import { type ScreenFrame, toDesktopPoint } from './actions/geometry';
 import { instantCommand } from './actions/instant';
 import { parseCombo } from './actions/keys';
 import { availableTools, summarize, type ToolDef, type ToolInput, validateInput, withGrid } from './actions/tools';
-import { type ChatSession, type ImageData, type Provider, type SeedMessage, type ToolCall, type ToolResult, UserFacingError } from './providers/types';
+import { type ChatSession, type ImageData, type Provider, type SeedMessage, type StepResult, type ToolCall, type ToolResult, UserFacingError } from './providers/types';
 
 const MAX_STEPS = 40;
 
@@ -96,6 +96,46 @@ export function systemPrompt(platform: NodeJS.Platform, opts: { screen: boolean;
 /** Time given to the screen to react to an action before it is photographed for the model. */
 const SETTLE_MS = 400;
 
+/** What a turn needs once the user's message is in the conversation. */
+interface Turn {
+  session: ChatSession;
+  tools: ToolDef[];
+  system: string;
+  screenOn: boolean;
+  screenshot: boolean;
+  /** Problems to show the user once the turn is real (for example, the screen could not be captured). */
+  notices: string[];
+  /** Takes the user's message, and anything after it, back out of the conversation. */
+  undo(): void;
+}
+
+/** Holds a draft's reply text until someone is ready to show it, then passes it straight through. */
+class DraftSink {
+  private held = '';
+  private out: ((delta: string) => void) | null = null;
+  write(delta: string): void {
+    if (this.out) this.out(delta);
+    else this.held += delta;
+  }
+  attach(out: (delta: string) => void): void {
+    this.out = out;
+    if (this.held) out(this.held);
+    this.held = '';
+  }
+}
+
+interface Draft {
+  key: string;
+  abort: AbortController;
+  sink: DraftSink;
+  turn: Promise<Turn | null>;
+  /** The model's first step, or null when it failed or was aborted (and has been undone). */
+  result: Promise<StepResult | null>;
+}
+
+/** Requests that differ only in case, punctuation or spacing are the same request. */
+const draftKey = (text: string): string => text.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
+
 export class Agent {
   private transcript: TranscriptItem[] = [];
   private session: ChatSession | null = null;
@@ -109,6 +149,12 @@ export class Agent {
   private grid = 0;
   /** Where the last click landed (desktop point), until it has been shown on a screenshot. */
   private lastClick: { x: number; y: number } | undefined;
+  private draft: Draft | null = null;
+  /** The request the latest prepare() asked for; older ones still queued give way to it. */
+  private wanted: string | null = null;
+  private draftQueue: Promise<void> = Promise.resolve();
+  /** Bumped by newChat, so work begun before it cannot touch the new conversation. */
+  private epoch = 0;
   private delay: (ms: number) => Promise<void>;
 
   constructor(private deps: AgentDeps) {
@@ -168,6 +214,7 @@ export class Agent {
 
   newChat(): void {
     this.stop();
+    this.epoch++;
     this.transcript = [];
     this.session = null;
     this.allowAllThisChat = false;
@@ -177,6 +224,8 @@ export class Agent {
 
   stop(): void {
     this.abort?.abort();
+    this.wanted = null;
+    this.draftQueue = this.draftQueue.then(() => this.dropDraft());
     for (const resolve of this.approvals.values()) resolve('deny');
     this.approvals.clear();
   }
@@ -209,6 +258,8 @@ export class Agent {
     this.deps.emit({ type: 'busy', busy: true });
 
     try {
+      // A draft of this very request may already be with the model; any other draft is discarded here.
+      const draft = await this.takeDraft(trimmed);
       // A lone shortcut command ("scroll down", "undo") needs no model at all.
       const instant = settings.fast && settings.actionsEnabled ? instantCommand(trimmed, this.deps.platform) : null;
       if (instant) {
@@ -222,65 +273,48 @@ export class Agent {
         this.session = null;
         return;
       }
-      if (!settings.model) throw new UserFacingError('Choose a model first: connect a provider in Settings, then pick a model.');
-      const provider = this.deps.getProvider(settings.model.provider);
-      if (!this.session || this.session.provider !== provider.id) {
-        this.session = provider.createSession(settings.model.id, this.seed());
-      } else {
-        this.session.model = settings.model.id;
+      // Take the draft over instead of starting again.
+      let turn: Turn | null = null;
+      let first: Promise<StepResult | null> | null = null;
+      if (draft) {
+        abort.signal.addEventListener('abort', () => draft.abort.abort(), { once: true });
+        turn = await draft.turn;
+        if (turn) first = draft.result;
       }
-      const session = this.session;
-      // Gemini models are trained to point on a 0-1000 grid; the others point in pixels.
-      this.grid = settings.model.provider === 'google' ? 1000 : 0;
-
-      let screenshot: ImageData | undefined;
-      let displayNote = '';
-      let screenOn = settings.screenAccess;
-      if (screenOn) {
-        try {
-          this.pinnedDisplay = undefined;
-          this.lastClick = undefined;
-          const shot = await this.deps.capture();
-          screenshot = shot.image;
-          const notes: string[] = [];
-          if (shot.display && shot.display.count > 1) notes.push(`The attached screenshot is display ${shot.display.index} of ${shot.display.count}, numbered from the left; take_screenshot can show another one.`);
-          const how = this.seen(shot);
-          if (settings.actionsEnabled) notes.push(`About the attached screenshot: ${how}`);
-          if (notes.length) displayNote = `\n\n[Hover: ${notes.join(' ')}]`;
-        } catch (err) {
-          screenOn = false;
-          this.push({ kind: 'error', id: crypto.randomUUID(), text: err instanceof UserFacingError ? err.message : 'Hover could not capture the screen; continuing without it.' });
-        }
-      }
-
-      this.push({ kind: 'user', id: crypto.randomUUID(), text: trimmed, screenshot: Boolean(screenshot) });
-      session.addUser(trimmed + displayNote, screenshot);
-
-      const toolOpts = { screen: screenOn, actions: settings.actionsEnabled, grid: this.grid };
-      const tools = this.grid ? withGrid(availableTools(toolOpts), this.grid) : availableTools(toolOpts);
-      const system = systemPrompt(this.deps.platform, toolOpts);
+      if (abort.signal.aborted) return;
+      turn ??= await this.begin(trimmed, settings);
+      for (const notice of turn.notices) this.push({ kind: 'error', id: crypto.randomUUID(), text: notice });
+      this.push({ kind: 'user', id: crypto.randomUUID(), text: trimmed, screenshot: turn.screenshot });
 
       for (let step = 0; step < MAX_STEPS; step++) {
         let assistant: Extract<TranscriptItem, { kind: 'assistant' }> | null = null;
-        const result = await session.step({
-          system,
-          tools,
-          fast: settings.fast,
-          signal: abort.signal,
-          onText: (delta) => {
-            if (!assistant) {
-              assistant = { kind: 'assistant', id: crypto.randomUUID(), text: '' };
-              this.push(assistant);
-            }
-            assistant.text += delta;
-            this.deps.emit({ type: 'text-delta', id: assistant.id, delta });
-          },
-        });
+        const onText = (delta: string): void => {
+          if (!assistant) {
+            assistant = { kind: 'assistant', id: crypto.randomUUID(), text: '' };
+            this.push(assistant);
+          }
+          assistant.text += delta;
+          this.deps.emit({ type: 'text-delta', id: assistant.id, delta });
+        };
+        let result: StepResult | null = null;
+        if (step === 0 && first && draft) {
+          // Show what the draft has produced so far, then follow it live.
+          draft.sink.attach(onText);
+          result = await first;
+          if (abort.signal.aborted) return;
+          // The draft failed part-way: its changes are already undone, so ask again from the start.
+          if (!result) {
+            turn = await this.begin(trimmed, settings);
+            result = await turn.session.step({ system: turn.system, tools: turn.tools, fast: settings.fast, signal: abort.signal, onText });
+          }
+        } else {
+          result = await turn.session.step({ system: turn.system, tools: turn.tools, fast: settings.fast, signal: abort.signal, onText });
+        }
         if (result.note) this.push({ kind: 'error', id: crypto.randomUUID(), text: result.note });
         if (result.stop !== 'tools') return;
 
-        const results = await this.runTools(result.toolCalls, tools, screenOn, abort.signal);
-        session.addToolResults(results);
+        const results = await this.runTools(result.toolCalls, turn.tools, turn.screenOn, abort.signal);
+        turn.session.addToolResults(results);
         if (abort.signal.aborted) return;
       }
       this.push({ kind: 'error', id: crypto.randomUUID(), text: `Stopped after ${MAX_STEPS} steps. Say "continue" to keep going.` });
@@ -294,6 +328,122 @@ export class Agent {
       this.deps.actionsEnded?.();
       this.deps.emit({ type: 'busy', busy: false });
     }
+  }
+
+  /**
+   * Everything a turn needs before the model's first step: the session, the
+   * screenshot, the user's message added to the conversation. Shows nothing
+   * and can be undone, so it also serves for a draft.
+   */
+  private async begin(trimmed: string, settings: Settings): Promise<Turn> {
+    if (!settings.model) throw new UserFacingError('Choose a model first: connect a provider in Settings, then pick a model.');
+    const provider = this.deps.getProvider(settings.model.provider);
+    const before = this.session;
+    const epoch = this.epoch;
+    let undoSession: () => void;
+    if (!this.session || this.session.provider !== provider.id) {
+      this.session = provider.createSession(settings.model.id, this.seed());
+      undoSession = () => void (this.session = before);
+    } else {
+      this.session.model = settings.model.id;
+      undoSession = this.session.checkpoint();
+    }
+    const session = this.session;
+    // Gemini models are trained to point on a 0-1000 grid; the others point in pixels.
+    this.grid = settings.model.provider === 'google' ? 1000 : 0;
+
+    let screenshot: ImageData | undefined;
+    let displayNote = '';
+    let screenOn = settings.screenAccess;
+    const notices: string[] = [];
+    if (screenOn) {
+      try {
+        this.pinnedDisplay = undefined;
+        this.lastClick = undefined;
+        const shot = await this.deps.capture();
+        screenshot = shot.image;
+        const notes: string[] = [];
+        if (shot.display && shot.display.count > 1) notes.push(`The attached screenshot is display ${shot.display.index} of ${shot.display.count}, numbered from the left; take_screenshot can show another one.`);
+        const how = this.seen(shot);
+        if (settings.actionsEnabled) notes.push(`About the attached screenshot: ${how}`);
+        if (notes.length) displayNote = `\n\n[Hover: ${notes.join(' ')}]`;
+      } catch (err) {
+        screenOn = false;
+        notices.push(err instanceof UserFacingError ? err.message : 'Hover could not capture the screen; continuing without it.');
+      }
+    }
+    session.addUser(trimmed + displayNote, screenshot);
+
+    const toolOpts = { screen: screenOn, actions: settings.actionsEnabled, grid: this.grid };
+    const tools = this.grid ? withGrid(availableTools(toolOpts), this.grid) : availableTools(toolOpts);
+    return {
+      session,
+      tools,
+      system: systemPrompt(this.deps.platform, toolOpts),
+      screenOn,
+      screenshot: Boolean(screenshot),
+      notices,
+      // A new chat started meanwhile owns the session now: leave it alone.
+      undo: () => void (this.epoch === epoch && undoSession()),
+    };
+  }
+
+  /**
+   * Starts work on a request that is probably, but not certainly, what the user
+   * is about to send (they paused while speaking). Nothing is shown and no tool
+   * runs. send() with the same words takes the work over; anything else discards it.
+   */
+  prepare(text: string): void {
+    const trimmed = text.trim();
+    const settings = this.deps.getSettings();
+    if (!trimmed || this.busy || !settings.planAhead || !settings.model) return;
+    if (settings.fast && settings.actionsEnabled && instantCommand(trimmed, this.deps.platform)) return;
+    this.wanted = draftKey(trimmed);
+    const key = this.wanted;
+    this.draftQueue = this.draftQueue.then(async () => {
+      if (this.wanted !== key || this.busy || this.draft?.key === key) return;
+      await this.dropDraft();
+      if (this.wanted !== key || this.busy) return;
+      const abort = new AbortController();
+      const sink = new DraftSink();
+      const turn = this.begin(trimmed, settings).catch(() => null);
+      const result = turn.then(async (t) => {
+        if (!t) return null;
+        try {
+          if (abort.signal.aborted) throw new Error('aborted');
+          return await t.session.step({ system: t.system, tools: t.tools, fast: settings.fast, signal: abort.signal, onText: (delta) => sink.write(delta) });
+        } catch {
+          t.undo();
+          return null;
+        }
+      });
+      this.draft = { key, abort, sink, turn, result };
+    });
+  }
+
+  /** Throws away a draft, leaving the conversation as it was before it. */
+  private async dropDraft(): Promise<void> {
+    const draft = this.draft;
+    if (!draft) return;
+    this.draft = null;
+    draft.abort.abort();
+    const turn = await draft.turn;
+    // A failed or aborted step has undone itself already.
+    if ((await draft.result) && turn) turn.undo();
+  }
+
+  /** Hands over the draft for exactly this request, if there is one; any other draft is discarded. */
+  private async takeDraft(trimmed: string): Promise<Draft | null> {
+    this.wanted = null;
+    await this.draftQueue;
+    const draft = this.draft;
+    if (!draft) return null;
+    if (draft.key === draftKey(trimmed)) {
+      this.draft = null;
+      return draft;
+    }
+    await this.dropDraft();
+    return null;
   }
 
   /** Runs one batch of tool calls. Always returns exactly one result per call. */

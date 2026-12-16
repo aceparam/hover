@@ -214,7 +214,7 @@ function renderComposer(): HTMLElement {
   inputEl = h('textarea', {
     id: 'input',
     rows: '1',
-    placeholder: liveActive() ? 'Live: just talk, or type here' : state.settings.model ? 'Ask Hover…' : 'Connect a model to start',
+    placeholder: heardSoFar ? `“${heardSoFar}”` : idlePlaceholder(),
     onInput: () => {
       draft = inputEl!.value;
       autosize();
@@ -298,6 +298,22 @@ const LANGUAGES: [string, string][] = [
 
 const speaker = new Speaker();
 let voiceState: VoiceState = 'off';
+/** Words recognised so far in the sentence being spoken, shown where the user would type. */
+let heardSoFar = '';
+const idlePlaceholder = (): string => (liveActive() ? 'Live: just talk, or type here' : state.settings.model ? 'Ask Hover…' : 'Connect a model to start');
+function showHeard(text: string): void {
+  heardSoFar = text;
+  if (inputEl) inputEl.placeholder = text ? `“${text}”` : idlePlaceholder();
+}
+
+/** What a transcript asks for once the wake word and Hover's own voice are accounted for; null when it is not a request. */
+function spokenRequest(text: string): string | null {
+  const request = state.settings.wakeWord ? stripWakeWord(text) : text;
+  if (!request) return null;
+  const stopWord = /^(stop|cancel|wait|quiet|never ?mind)[.!]?$/i.test(request);
+  if (speaker.speaking && !stopWord && isEcho(request, speaker.recent())) return null;
+  return request;
+}
 let voiceError = '';
 /** What was said to interrupt Hover, sent as soon as it has stopped. */
 const spoken: string[] = [];
@@ -307,6 +323,7 @@ const voice = new Voice({
     voiceState = next;
     if (next === 'error') voiceError = error ?? 'Voice stopped unexpectedly.';
     else if (next === 'starting' || next === 'hearing') voiceError = '';
+    if (next !== 'hearing' && next !== 'transcribing') showHeard('');
     if (next === 'error') {
       // The microphone is closed, so the switch must not claim Hover is still listening.
       state.settings.listening = false;
@@ -314,7 +331,18 @@ const voice = new Voice({
     }
     updateListenPill();
   },
+  onPartial: (text) => {
+    if (!state.settings.wakeWord || stripWakeWord(text) !== null) showHeard(text);
+  },
+  onDraft: (text) => {
+    // They paused: probably the whole request. Let the model start on it; if they carry on, it is dropped.
+    const request = spokenRequest(text);
+    if (!request || state.busy || !state.settings.model || liveActive()) return;
+    if (/^(stop|cancel|wait|quiet|never ?mind)[.!]?$/i.test(request)) return;
+    void api.prepare(request);
+  },
   onTranscript: (text) => {
+    showHeard('');
     let request: string | null = text;
     if (state.settings.wakeWord) request = stripWakeWord(text);
     if (!request) return;
@@ -375,7 +403,7 @@ async function syncVoice(): Promise<void> {
       state.settings = await api.updateSettings({ listening: false });
       return updateListenPill();
     }
-    await voice.start(state.settings.voiceLanguage);
+    await voice.start(state.settings.voiceLanguage, state.settings.planAhead);
   } else if (!want && voice.running) {
     spoken.length = 0;
     voice.stop();
@@ -707,6 +735,16 @@ function renderSettings(): HTMLElement {
           return box;
         })(),
         h('span', {}, h('strong', {}, 'Only when I say “Hover” first'), h('small', {}, 'Ignores everything else it hears. Useful when other people are talking nearby.')),
+      ),
+      h(
+        'label',
+        { class: 'check' },
+        (() => {
+          const box = h('input', { type: 'checkbox', id: 'plan-ahead', onChange: () => (voice.setStreaming(box.checked), void setSetting({ planAhead: box.checked })) });
+          box.checked = s.planAhead;
+          return box;
+        })(),
+        h('span', {}, h('strong', {}, 'Plan while I speak'), h('small', {}, 'Shows your words as you say them (English) and, when you pause, lets the model start on the request before Hover is sure you have finished. If you carry on talking, that start is thrown away, which uses a little extra of your model quota.')),
       ),
       h(
         'label',

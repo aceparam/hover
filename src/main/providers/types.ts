@@ -55,6 +55,11 @@ export interface ChatSession {
   addUser(text: string, image?: ImageData): void;
   addToolResults(results: ToolResult[]): void;
   step(opts: StepOptions): Promise<StepResult>;
+  /**
+   * Remembers the conversation as it is now and returns a function that puts it
+   * back, dropping whatever was added since. Used for work started on a guess.
+   */
+  checkpoint(): () => void;
 }
 
 export interface Provider {

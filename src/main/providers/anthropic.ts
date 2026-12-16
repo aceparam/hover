@@ -58,6 +58,11 @@ class AnthropicSession implements ChatSession {
   }
 
   /** Replaces all but the newest screenshots with a short note. */
+  checkpoint(): () => void {
+    const length = this.messages.length;
+    return () => void (this.messages.length = Math.min(this.messages.length, length));
+  }
+
   private trimImages(): void {
     const holders: { list: unknown[]; index: number }[] = [];
     for (const message of this.messages) {

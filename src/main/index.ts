@@ -315,6 +315,11 @@ function registerIpc(): void {
     return { connections: registry.status(), note };
   });
 
+  handle('prepare', (text: unknown) => {
+    if (typeof text !== 'string' || text.length > 4000) return;
+    if (E2E) console.error(`[draft] ${text}`);
+    agent.prepare(text);
+  });
   handle('send', (text: unknown) => {
     if (typeof text !== 'string') return;
     // A spoken request can arrive while Hover is hidden: show the reply without taking focus.

@@ -77,6 +77,12 @@ export class SpeechSegmenter {
     return { type: 'utterance', audio: join(frames), speech: spoken };
   }
 
+  /** The utterance so far while someone is speaking, for words-as-you-speak; null otherwise. */
+  snapshot(): { audio: Float32Array; speech: number } | null {
+    if (!this.recording || this.speechFrames < MIN_SPEECH_FRAMES) return null;
+    return { audio: join(this.frames), speech: this.speechFrames };
+  }
+
   reset(): void {
     this.preRoll = [];
     this.frames = [];
@@ -109,4 +115,26 @@ export function stripWakeWord(text: string): string | null {
   if (!match) return null;
   const rest = text.slice(match[0].length).trim();
   return rest ? rest.charAt(0).toUpperCase() + rest.slice(1) : '';
+}
+
+/**
+ * A fast recogniser can get stuck repeating a phrase. If the whole text is one
+ * phrase said two or more times over, keep it once.
+ */
+export function collapseRepeats(text: string): string {
+  const words = text.trim().split(/\s+/);
+  const bare = words.map((w) => w.toLowerCase().replace(/[^\p{L}\p{N}]/gu, ''));
+  for (let size = 2; size <= Math.floor(words.length / 2); size++) {
+    let repeats = true;
+    for (let i = size; i < words.length && repeats; i++) repeats = bare[i] === bare[i % size];
+    // The last copy may be cut short, but at least two full copies must be there.
+    if (repeats) return words.slice(0, size).join(' ');
+  }
+  return text.trim();
+}
+
+/** Two transcripts count as the same request when only case, punctuation and spacing differ. */
+export function sameRequest(a: string, b: string): boolean {
+  const bare = (s: string) => s.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
+  return bare(a) === bare(b);
 }

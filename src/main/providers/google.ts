@@ -102,6 +102,15 @@ class GeminiSession implements ChatSession {
     this.contents.push({ role: 'user', parts: [...parts, ...images] });
   }
 
+  checkpoint(): () => void {
+    const length = this.contents.length;
+    const pending = new Map(this.pending);
+    return () => {
+      this.contents.length = Math.min(this.contents.length, length);
+      this.pending = pending;
+    };
+  }
+
   /** Drops all but the newest screenshots. */
   private trimImages(): void {
     const holders: { list: Part[]; part: Part }[] = [];

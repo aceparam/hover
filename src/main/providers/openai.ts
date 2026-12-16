@@ -76,6 +76,11 @@ class OpenAISession implements ChatSession {
   }
 
   /** Replaces all but the newest screenshots with a short note. */
+  checkpoint(): () => void {
+    const length = this.input.length;
+    return () => void (this.input.length = Math.min(this.input.length, length));
+  }
+
   private trimImages(): void {
     const holders: { list: unknown[]; index: number }[] = [];
     for (const item of this.input as unknown as { content?: unknown; output?: unknown }[]) {

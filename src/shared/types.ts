@@ -41,6 +41,8 @@ export interface Settings {
   speakReplies: boolean;
   /** Favour speed: keep the model's private reasoning short, and answer simple shortcut commands without a model. */
   fast: boolean;
+  /** Voice: show words while they are spoken and start the model on a draft at the first pause. */
+  planAhead: boolean;
 }
 
 export const DEFAULT_SETTINGS: Settings = {
@@ -54,6 +56,7 @@ export const DEFAULT_SETTINGS: Settings = {
   voiceLanguage: 'en',
   speakReplies: true,
   fast: true,
+  planAhead: true,
 };
 
 export type TranscriptItem =
@@ -116,6 +119,8 @@ export interface HoverApi {
   cancelSignIn(): Promise<void>;
   disconnect(provider: ProviderId): Promise<{ connections: ConnectionStatus[]; note?: string }>;
   send(text: string): Promise<void>;
+  /** Gives the model a head start on a request the user has probably just finished saying. */
+  prepare(text: string): Promise<void>;
   stop(): Promise<void>;
   newChat(): Promise<void>;
   resolveApproval(id: string, decision: ApprovalDecision): Promise<void>;

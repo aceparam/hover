@@ -7,6 +7,10 @@ export type VoiceState = 'off' | 'starting' | 'listening' | 'hearing' | 'transcr
 export interface VoiceCallbacks {
   onState(state: VoiceState, error?: string): void;
   onTranscript(text: string): void;
+  /** Words heard so far, while the person is still speaking. */
+  onPartial?(text: string): void;
+  /** What was said up to a pause; a transcript with the same text follows unless they carry on. */
+  onDraft?(text: string): void;
 }
 
 export class Voice {
@@ -25,7 +29,11 @@ export class Voice {
     this.worker?.postMessage({ type: 'language', language } satisfies WorkerIn);
   }
 
-  async start(language: string): Promise<void> {
+  setStreaming(streaming: boolean): void {
+    this.worker?.postMessage({ type: 'streaming', streaming } satisfies WorkerIn);
+  }
+
+  async start(language: string, streaming = false): Promise<void> {
     if (this.running) return;
     const generation = ++this.generation;
     this.callbacks.onState('starting');
@@ -42,9 +50,11 @@ export class Voice {
       const message = e.data;
       if (message.type === 'state') this.callbacks.onState(message.state);
       else if (message.type === 'transcript') this.callbacks.onTranscript(message.text);
+      else if (message.type === 'partial') this.callbacks.onPartial?.(message.text);
+      else if (message.type === 'draft') this.callbacks.onDraft?.(message.text);
       else if (message.type === 'error') fail(/models?\b.*(not found|404)|Failed to fetch|local_files_only/i.test(message.message) ? 'The speech models are missing. Run "npm run models" and restart.' : message.message);
     };
-    worker.postMessage({ type: 'init', language } satisfies WorkerIn);
+    worker.postMessage({ type: 'init', language, streaming } satisfies WorkerIn);
 
     try {
       // Raw microphone audio: the browser's noise suppression garbles speech for the recogniser.

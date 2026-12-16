@@ -1,6 +1,7 @@
 // Downloads the on-device speech models used by voice mode into ./models
 // (git-ignored, bundled into the app). Skips files that are already there.
 //   whisper-base  — speech to text, multilingual, 8-bit quantized (~76 MB)
+//   moonshine-base — fast English speech to text for live partial words (~65 MB)
 //   silero-vad    — detects when someone is speaking (~2 MB)
 //   Piper voice   — text to speech for spoken replies (~63 MB)
 import fs from 'node:fs';
@@ -22,6 +23,14 @@ const MODELS = [
     repo: 'rhasspy/piper-voices',
     revision: '58a8b9408e89ae616f72cdef2df05ebce43aa58d',
     extra: ['en/en_US/ljspeech/medium/en_US-ljspeech-medium.onnx', 'en/en_US/ljspeech/medium/en_US-ljspeech-medium.onnx.json'],
+  },
+  {
+    // Fast English recogniser for words-as-you-speak (Moonshine base, MIT licence, ~65 MB). Its cost grows with the
+    // length of the audio, unlike Whisper's fixed 30-second window, so it can re-read a sentence several times a second.
+    repo: 'onnx-community/moonshine-base-ONNX',
+    revision: 'b1e9b6aae3c3c7298f10c3798393fdf38e8fbbad',
+    files: (f) => !f.startsWith('onnx/') && !f.startsWith('.') && f !== 'README.md',
+    extra: ['onnx/encoder_model_quantized.onnx', 'onnx/decoder_model_merged_quantized.onnx'],
   },
   { repo: 'onnx-community/silero-vad', revision: 'e71cae966052b992a7eca6b17738916ce0eca4ec', extra: ['onnx/model.onnx'] },
 ];

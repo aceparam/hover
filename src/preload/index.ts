@@ -18,6 +18,7 @@ const api: HoverApi = {
   cancelSignIn: invoke('cancelSignIn'),
   disconnect: invoke('disconnect'),
   send: invoke('send'),
+  prepare: invoke('prepare'),
   stop: invoke('stop'),
   newChat: invoke('newChat'),
   resolveApproval: invoke('resolveApproval'),

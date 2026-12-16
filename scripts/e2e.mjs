@@ -62,6 +62,9 @@ try {
   const page = await app.firstWindow();
 page.on('console', (m) => m.type() === 'error' && console.error('[app]', m.text().slice(0, 300)));
 app.process().stderr?.on('data', (d) => String(d).split('\n').filter((l) => l.startsWith('[input]')).forEach((l) => console.error(l.trim())));
+const drafts = [];
+app.process().stderr?.on('data', (d) => String(d).split('\n').filter((l) => l.startsWith('[draft]')).forEach((l) => (drafts.push(l.slice(8).trim()), (draftAt = Date.now()))));
+let draftAt = 0;
 page.on('pageerror', (e) => console.error('[app]', e.message));
   page.on('pageerror', (e) => {
     failed = true;
@@ -280,6 +283,14 @@ $p = 0; [void][W.F]::GetWindowThreadProcessId([W.F]::GetForegroundWindow(), [ref
   step('new chat clears the conversation');
 
   // Voice: the recording is heard, turned into text on-device and sent as a message.
+  // Words should appear where the user would type while the recording is still playing.
+  await page.evaluate(() => {
+    window.__heard = [];
+    setInterval(() => {
+      const text = document.getElementById('input')?.placeholder ?? '';
+      if (/^“/.test(text) && window.__heard.at(-1) !== text) window.__heard.push(text);
+    }, 30);
+  });
   await page.click('#toggle-listen');
   await page
     .locator('.msg.user', { hasText: /fellow America/i })
@@ -288,11 +299,15 @@ $p = 0; [void][W.F]::GetWindowThreadProcessId([W.F]::GetForegroundWindow(), [ref
       console.error('voice state:', await page.getAttribute('#toggle-listen', 'data-voice'), '| note:', await page.textContent('#voice-note'), '| messages:', await page.locator('.msg').allTextContents());
       throw err;
     });
+  const sentAt = Date.now();
   await page.locator('.msg.assistant').first().waitFor();
   await shot('5-voice');
   await page.click('#toggle-listen');
   await page.waitForSelector('#toggle-listen[aria-pressed="false"]');
-  step('listening turns speech into a message without any typing');
+  const heard = await page.evaluate(() => window.__heard);
+  assert.ok(heard.length >= 1, `words should show while speaking, saw: ${JSON.stringify(heard)}`);
+  assert.ok(drafts.some((d) => /fellow America/i.test(d)), `the model should get a head start at the pause, drafts: ${JSON.stringify(drafts)}`);
+  step(`listening shows words as they are spoken (${heard.length} updates, first ${heard[0]}), plans at the pause (${sentAt - draftAt} ms before the message is sent) and sends the message`);
 
   // Spoken replies: the on-device voice turns a sentence into audible speech, faster than it takes to say it.
   const spoken = await page.evaluate(async () => {

@@ -22,6 +22,11 @@ class FakeSession implements ChatSession {
     this.phase = 0;
   }
 
+  checkpoint(): () => void {
+    const saved = { lastUser: this.lastUser, results: this.results, sawImage: this.sawImage, phase: this.phase };
+    return () => void Object.assign(this, saved);
+  }
+
   addToolResults(results: ToolResult[]): void {
     this.results = results;
   }
