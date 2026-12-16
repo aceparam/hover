@@ -235,7 +235,7 @@ $p = 0; [void][W.F]::GetWindowThreadProcessId([W.F]::GetForegroundWindow(), [ref
       await page.locator('.tool.pending').waitFor();
       await page.click('.approve .btn:has-text("Allow")');
       await lastAssistant()
-        .filter({ hasText: /Keystrokes were sent|Failed:/ })
+        .filter({ hasText: /Keystrokes were sent to the window titled ".*"\.|Failed:/ })
         .waitFor({ timeout: 30_000 })
         .catch(async (err) => {
           await shot('3b-notepad-failed');
