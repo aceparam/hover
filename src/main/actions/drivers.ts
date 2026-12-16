@@ -136,7 +136,8 @@ public static class HoverInput {
     hover = hoverPid;
     if (timer != null) return;
     timer = new Timer(delegate {
-      try { IntPtr fg = GetForegroundWindow(); if (Usable(fg)) last = fg; } catch { }
+      // Untitled foreground windows are the taskbar, the tray and pop-ups, not something to type into.
+      try { IntPtr fg = GetForegroundWindow(); if (Usable(fg) && Title(fg).Length > 0) last = fg; } catch { }
     }, null, 0, 150);
   }
 
@@ -177,7 +178,9 @@ public static class HoverInput {
   public static string Target(uint hoverPid) {
     hover = hoverPid;
     IntPtr fg = GetForegroundWindow();
-    if (fg == IntPtr.Zero || Owner(fg) == hoverPid) {
+    // The taskbar or a pop-up in front (after a click on the tray icon, say) counts as no app at all.
+    bool shell = fg != IntPtr.Zero && Owner(fg) != hoverPid && Title(fg).Length == 0 && fg != last;
+    if (fg == IntPtr.Zero || Owner(fg) == hoverPid || shell) {
       IntPtr h = Usable(last) ? last : IntPtr.Zero;
       if (h == IntPtr.Zero) {
         // No history yet: take the first ordinary window behind Hover.
@@ -188,8 +191,9 @@ public static class HoverInput {
       fg = GetForegroundWindow();
       if (fg == IntPtr.Zero || Owner(fg) == hoverPid) throw new Exception("No app has keyboard focus, so nothing was typed. Click inside the target app or field first, then try again.");
     }
-    last = fg;
-    return Title(fg);
+    string title = Title(fg);
+    if (title.Length > 0) { last = fg; return title; }
+    try { return "(untitled window of " + System.Diagnostics.Process.GetProcessById((int)Owner(fg)).ProcessName + ")"; } catch { return "(untitled window)"; }
   }
 
   static void Send(INPUT input) {

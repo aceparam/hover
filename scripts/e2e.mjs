@@ -209,6 +209,16 @@ $f.Controls.Add($t)
     const notepad2 = spawn('notepad.exe', [], { stdio: 'ignore' });
     try {
       await new Promise((r) => setTimeout(r, 4000));
+      // Notepad is the app "the user was working in". A program started from a background
+      // process is not always brought to the front, so ask for it and record what happened.
+      const frontApp = () =>
+        ps(`Add-Type -Namespace W -Name F -MemberDefinition '[DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow(); [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr h, out uint p);'
+$p = 0; [void][W.F]::GetWindowThreadProcessId([W.F]::GetForegroundWindow(), [ref]$p); (Get-Process -Id $p).ProcessName`);
+      for (let i = 0; i < 5 && !/notepad/i.test(await frontApp()); i++) {
+        await ps("$w = New-Object -ComObject WScript.Shell; $w.SendKeys('%'); [void]$w.AppActivate((Get-Process notepad | Where-Object { $_.MainWindowHandle -ne 0 } | Select-Object -First 1).Id)");
+        await new Promise((r) => setTimeout(r, 700));
+      }
+      console.log(`front app before Hover takes the keyboard: ${JSON.stringify(await frontApp())}`);
       // Give Hover the keyboard for real, as when the user clicks into it to type a request.
       const focused = await app.evaluate(async ({ BrowserWindow }) => {
         const w = BrowserWindow.getAllWindows()[0];
@@ -244,8 +254,7 @@ $f.Controls.Add($t)
         return { focusable: w.isFocusable(), focused: w.isFocused() };
       });
       assert.equal(after.focusable, true, 'Hover accepts the keyboard again once the actions are over');
-      const front = await ps(`Add-Type -Namespace W -Name F -MemberDefinition '[DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow(); [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr h, out uint p);'
-$p = 0; [void][W.F]::GetWindowThreadProcessId([W.F]::GetForegroundWindow(), [ref]$p); (Get-Process -Id $p).ProcessName`);
+      const front = await frontApp();
       console.log(`after the actions: front app is ${JSON.stringify(front)}, Hover reports focused=${after.focused}`);
       assert.match(String(front), /notepad/i, 'the keyboard stayed in Notepad');
       step(`typing lands in real Notepad, not in Hover or another on-top window (Hover had the keyboard: ${focused})`);
