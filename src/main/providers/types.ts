@@ -26,6 +26,8 @@ export interface StepOptions {
   tools: ToolDef[];
   signal: AbortSignal;
   onText: (delta: string) => void;
+  /** Ask the model to spend as little time reasoning as it allows. */
+  fast?: boolean;
 }
 
 export interface StepResult {

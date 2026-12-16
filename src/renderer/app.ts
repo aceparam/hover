@@ -765,6 +765,16 @@ function renderSettings(): HTMLElement {
         'label',
         { class: 'check' },
         (() => {
+          const box = h('input', { type: 'checkbox', id: 'fast', onChange: () => setSetting({ fast: box.checked }) });
+          box.checked = s.fast;
+          return box;
+        })(),
+        h('span', {}, h('strong', {}, 'Fast replies'), h('small', {}, 'Asks the model to think briefly before each step, and runs simple commands such as “scroll down”, “undo” or “go back” straight away without a model. Turn off for harder tasks where more thinking helps.')),
+      ),
+      h(
+        'label',
+        { class: 'check' },
+        (() => {
           const box = h('input', { type: 'checkbox', onChange: () => setSetting({ launchAtLogin: box.checked }) });
           box.checked = s.launchAtLogin;
           return box;

@@ -4,6 +4,8 @@ import path from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { buildCommand, inputControlStatus } from '../src/main/actions/drivers';
 import { fitSize, chooseDisplay, drawRing, ringRadius, toImagePoint, matchSource, orderDisplays, toDesktopPoint } from '../src/main/actions/geometry';
+import { instantCommand } from '../src/main/actions/instant';
+import { quickThinking } from '../src/main/providers/google';
 import { parseCombo } from '../src/main/actions/keys';
 import { availableTools, summarize, TOOLS, validateInput } from '../src/main/actions/tools';
 import { Store } from '../src/main/store';
@@ -311,5 +313,44 @@ describe('click marker', () => {
     const frame = { image: { width: 960, height: 540 }, bounds: { x: -1920, y: 0, width: 1920, height: 1080 } };
     expect(toImagePoint(frame, -960, 540)).toEqual({ x: 480, y: 270 });
     expect(toImagePoint(frame, 10, 10)).toBeNull();
+  });
+});
+
+describe('instant commands', () => {
+  it('recognises a lone shortcut command, as typed or as transcribed speech', () => {
+    expect(instantCommand('Scroll down.', 'win32')).toEqual({ keys: 'pagedown', label: 'Scrolled down a page' });
+    expect(instantCommand('hover, undo that please', 'win32')?.keys).toBe('ctrl+z');
+    expect(instantCommand('Undo', 'darwin')?.keys).toBe('cmd+z');
+    expect(instantCommand('redo', 'win32')?.keys).toBe('ctrl+y');
+    expect(instantCommand('go back', 'darwin')?.keys).toBe('cmd+[');
+    expect(instantCommand('Could you go back?', 'win32')).toBeNull();
+    expect(instantCommand('press enter', 'linux')).toEqual({ keys: 'enter', label: 'Pressed enter' });
+  });
+
+  it('every shortcut is a key combination the drivers understand', () => {
+    for (const phrase of ['scroll up', 'go to the top', 'jump to the bottom of the page', 'select all', 'copy', 'paste', 'cut', 'new tab', 'next tab', 'previous tab', 'reopen closed tab', 'forward', 'reload the page', 'zoom in', 'zoom out', 'bold', 'italic', 'hit escape']) {
+      for (const platform of ['win32', 'darwin', 'linux'] as const) {
+        const command = instantCommand(phrase, platform);
+        expect(command, phrase).not.toBeNull();
+        expect(() => parseCombo(command!.keys), `${phrase} on ${platform}`).not.toThrow();
+      }
+    }
+  });
+
+  it('leaves anything with a condition, a second step or a question to the model', () => {
+    for (const text of ['scroll down until you see the pricing table', 'undo that and then save', 'copy the second paragraph', 'what does undo do?', 'go back to the inbox', 'paste it into the search box', 'bold the heading', 'press enter twice', '']) {
+      expect(instantCommand(text, 'win32'), text).toBeNull();
+    }
+  });
+});
+
+describe('quick thinking for Gemini', () => {
+  it('uses the setting each model generation accepts', () => {
+    expect(quickThinking('gemini-2.5-flash')).toEqual({ thinkingBudget: 0 });
+    expect(quickThinking('gemini-2.5-pro')).toEqual({ thinkingBudget: 128 });
+    expect(quickThinking('gemini-3-flash-preview')).toEqual({ thinkingLevel: 'LOW' });
+    expect(quickThinking('models/gemini-4-pro')).toEqual({ thinkingLevel: 'LOW' });
+    expect(quickThinking('gemini-2.0-flash')).toBeUndefined();
+    expect(quickThinking('gemma-3-27b-it')).toBeUndefined();
   });
 });

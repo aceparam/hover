@@ -10,7 +10,7 @@ function harness(settings: Partial<Settings>, script: Script[], displays = 1) {
   const events: ChatEvent[] = [];
   const performed: InputAction[] = [];
   const opened: string[] = [];
-  const log = { users: [] as { text: string; image: boolean }[], results: [] as ToolResult[][], tools: [] as string[][], seeds: [] as SeedMessage[][], captures: 0, focusReleased: 0, marks: [] as unknown[], systems: [] as string[], schemas: [] as string[] };
+  const log = { users: [] as { text: string; image: boolean }[], results: [] as ToolResult[][], tools: [] as string[][], seeds: [] as SeedMessage[][], captures: 0, focusReleased: 0, marks: [] as unknown[], systems: [] as string[], fast: [] as unknown[], schemas: [] as string[] };
   let stepIndex = 0;
   const makeProvider = (id: Provider['id']): Provider => ({
     id,
@@ -26,6 +26,7 @@ function harness(settings: Partial<Settings>, script: Script[], displays = 1) {
         step: async (opts) => {
           log.tools.push(opts.tools.map((t) => t.name));
           log.systems.push(opts.system);
+          log.fast.push(opts.fast);
           log.schemas.push(JSON.stringify(opts.tools));
           return script[stepIndex++]!(opts, last);
         },
@@ -240,5 +241,36 @@ describe('system prompt', () => {
     expect(prompt).toMatch(/magenta ring/);
     expect(prompt).toMatch(/names the window that received it/);
     expect(systemPrompt('win32', { screen: false, actions: true })).not.toMatch(/magenta ring/);
+  });
+
+  it('runs a lone shortcut command without calling a model, still asking for approval', async () => {
+    const h = harness({ actionsEnabled: true, model: null }, []);
+    const stop = h.approve('once');
+    await h.agent.send('Scroll down.');
+    stop();
+    expect(h.performed).toEqual([{ type: 'keys', combo: { modifiers: [], key: 'pagedown' } }]);
+    expect(h.log.tools).toEqual([]);
+    expect(h.events.some((e) => e.type === 'approval-request')).toBe(true);
+    expect(h.agent.getTranscript().at(-1)).toMatchObject({ kind: 'assistant', text: 'Scrolled down a page.' });
+  });
+
+  it('does not run a shortcut command that was declined, and says so', async () => {
+    const h = harness({ actionsEnabled: true }, []);
+    const stop = h.approve('deny');
+    await h.agent.send('undo');
+    stop();
+    expect(h.performed).toEqual([]);
+    expect(h.agent.getTranscript().at(-1)).toMatchObject({ kind: 'assistant', text: expect.stringMatching(/^Not done: .*declined/) });
+  });
+
+  it('sends shortcut-like words to the model when Fast is off or Act is off', async () => {
+    const off = harness({ actionsEnabled: true, fast: false }, [end('ok')]);
+    await off.agent.send('undo');
+    expect(off.log.users.length).toBe(1);
+    expect(off.log.fast).toEqual([false]);
+    const noAct = harness({ actionsEnabled: false }, [end('ok')]);
+    await noAct.agent.send('undo');
+    expect(noAct.log.users.length).toBe(1);
+    expect(noAct.log.fast).toEqual([true]);
   });
 });

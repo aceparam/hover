@@ -2,6 +2,7 @@ import crypto from 'node:crypto';
 import type { ApprovalDecision, ChatEvent, ProviderId, Settings, TranscriptItem } from '../shared/types';
 import type { InputAction } from './actions/drivers';
 import { type ScreenFrame, toDesktopPoint } from './actions/geometry';
+import { instantCommand } from './actions/instant';
 import { parseCombo } from './actions/keys';
 import { availableTools, summarize, type ToolDef, type ToolInput, validateInput, withGrid } from './actions/tools';
 import { type ChatSession, type ImageData, type Provider, type SeedMessage, type ToolCall, type ToolResult, UserFacingError } from './providers/types';
@@ -208,6 +209,19 @@ export class Agent {
     this.deps.emit({ type: 'busy', busy: true });
 
     try {
+      // A lone shortcut command ("scroll down", "undo") needs no model at all.
+      const instant = settings.fast && settings.actionsEnabled ? instantCommand(trimmed, this.deps.platform) : null;
+      if (instant) {
+        this.push({ kind: 'user', id: crypto.randomUUID(), text: trimmed, screenshot: false });
+        const tools = availableTools({ screen: false, actions: true });
+        const [result] = await this.runTools([{ id: crypto.randomUUID(), name: 'press_keys', input: { keys: instant.keys } }], tools, false, abort.signal);
+        if (abort.signal.aborted) return;
+        const text = !result || result.isError ? `Not done: ${result?.text ?? 'the key press did not run.'}` : `${instant.label}.`;
+        this.push({ kind: 'assistant', id: crypto.randomUUID(), text });
+        // The model was not part of this exchange: the next turn starts from the transcript, which is.
+        this.session = null;
+        return;
+      }
       if (!settings.model) throw new UserFacingError('Choose a model first: connect a provider in Settings, then pick a model.');
       const provider = this.deps.getProvider(settings.model.provider);
       if (!this.session || this.session.provider !== provider.id) {
@@ -251,6 +265,7 @@ export class Agent {
         const result = await session.step({
           system,
           tools,
+          fast: settings.fast,
           signal: abort.signal,
           onText: (delta) => {
             if (!assistant) {

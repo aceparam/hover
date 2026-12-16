@@ -51,6 +51,8 @@ class OpenAISession implements ChatSession {
   readonly provider = 'openai' as const;
   private input: Responses.ResponseInputItem[] = [];
   private includeReasoning = true;
+  /** Cleared when the model rejects a reasoning-effort setting. */
+  private effortControl = true;
 
   constructor(private auth: OpenAIAuth, private baseURL: string, public model: string, seed: SeedMessage[]) {
     for (const m of seed) this.input.push({ role: m.role, content: m.text });
@@ -108,6 +110,8 @@ class OpenAISession implements ChatSession {
             ...(tools.length ? { tools } : {}),
             // Without server-side storage, reasoning must be carried in the history itself.
             ...(this.includeReasoning ? { include: ['reasoning.encrypted_content' as const] } : {}),
+            // Quick replies: ask reasoning models to think briefly. Models that reason more by default are much slower per step.
+            ...(opts.fast && this.effortControl ? { reasoning: { effort: 'low' as const } } : {}),
           },
           { signal: opts.signal },
         );
@@ -135,6 +139,11 @@ class OpenAISession implements ChatSession {
         // Models without reasoning reject the include; retry once without it.
         if (this.includeReasoning && err instanceof OpenAI.BadRequestError && err.param === 'include') {
           this.includeReasoning = false;
+          continue;
+        }
+        // Models that do not reason, or do not take this level, reject the setting; retry once without it.
+        if (opts.fast && this.effortControl && err instanceof OpenAI.BadRequestError && /reasoning/i.test(`${err.param ?? ''} ${err.message}`)) {
+          this.effortControl = false;
           continue;
         }
         throw friendly(err, this.auth);

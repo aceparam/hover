@@ -39,6 +39,8 @@ export interface Settings {
   voiceLanguage: string;
   /** Read replies aloud with the system's built-in voice. */
   speakReplies: boolean;
+  /** Favour speed: keep the model's private reasoning short, and answer simple shortcut commands without a model. */
+  fast: boolean;
 }
 
 export const DEFAULT_SETTINGS: Settings = {
@@ -51,6 +53,7 @@ export const DEFAULT_SETTINGS: Settings = {
   wakeWord: false,
   voiceLanguage: 'en',
   speakReplies: true,
+  fast: true,
 };
 
 export type TranscriptItem =

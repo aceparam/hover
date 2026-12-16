@@ -1,4 +1,4 @@
-import { ApiError, GoogleGenAI, type Content, type Part } from '@google/genai';
+import { ApiError, GoogleGenAI, type Content, type Part, type ThinkingConfig, ThinkingLevel } from '@google/genai';
 import type { ModelInfo } from '../../shared/types';
 import { type ChatSession, type ImageData, type Provider, type SeedMessage, type StepOptions, type StepResult, type ToolCall, type ToolResult, UserFacingError, imagesToDrop } from './types';
 
@@ -11,6 +11,20 @@ function reason(err: ApiError): string {
     /* not JSON */
   }
   return err.message.slice(0, 300);
+}
+
+/**
+ * The least private reasoning a Gemini model accepts, for quick replies:
+ * 2.5 models take a token budget (Pro cannot go to zero), later ones a level,
+ * earlier ones and other model families take neither.
+ */
+export function quickThinking(model: string): ThinkingConfig | undefined {
+  const version = /gemini-(\d+(?:\.\d+)?)/.exec(model)?.[1];
+  if (!version) return undefined;
+  const n = Number(version);
+  if (n < 2.5) return undefined;
+  if (n === 2.5) return { thinkingBudget: /pro/.test(model) ? 128 : 0 };
+  return { thinkingLevel: ThinkingLevel.LOW };
 }
 
 function friendly(err: unknown, signal?: AbortSignal, model?: string): Error {
@@ -58,6 +72,8 @@ class GeminiSession implements ChatSession {
   private callSeq = 0;
   /** Function calls of the last model turn, to pair results with names and ids. */
   private pending = new Map<string, { name: string; id?: string }>();
+  /** Models that rejected a thinking setting, so it is not sent to them again. */
+  private noThinkingControl = new Set<string>();
 
   constructor(private ai: GoogleGenAI, public model: string, seed: SeedMessage[]) {
     for (const m of seed) this.contents.push({ role: m.role === 'assistant' ? 'model' : 'user', parts: [{ text: m.text }] });
@@ -102,17 +118,29 @@ class GeminiSession implements ChatSession {
     let finishReason: string | undefined;
     let blockReason: string | undefined;
     try {
-      const stream = await this.ai.models.generateContentStream({
-        model: this.model,
-        contents: this.contents,
-        config: {
-          systemInstruction: opts.system,
-          abortSignal: opts.signal,
-          ...(opts.tools.length
-            ? { tools: [{ functionDeclarations: opts.tools.map((t) => ({ name: t.name, description: t.description, parametersJsonSchema: t.parameters })) }] }
-            : {}),
-        },
-      });
+      const thinkingConfig = opts.fast && !this.noThinkingControl.has(this.model) ? quickThinking(this.model) : undefined;
+      const request = (thinking: ThinkingConfig | undefined) =>
+        this.ai.models.generateContentStream({
+          model: this.model,
+          contents: this.contents,
+          config: {
+            systemInstruction: opts.system,
+            ...(thinking ? { thinkingConfig: thinking } : {}),
+            abortSignal: opts.signal,
+            ...(opts.tools.length
+              ? { tools: [{ functionDeclarations: opts.tools.map((t) => ({ name: t.name, description: t.description, parametersJsonSchema: t.parameters })) }] }
+              : {}),
+          },
+        });
+      let stream: Awaited<ReturnType<typeof request>>;
+      try {
+        stream = await request(thinkingConfig);
+      } catch (err) {
+        // A model that does not take this setting rejects the request before answering: ask again without it.
+        if (!thinkingConfig || opts.signal.aborted || (err as { status?: number })?.status !== 400) throw err;
+        this.noThinkingControl.add(this.model);
+        stream = await request(undefined);
+      }
       for await (const chunk of stream) {
         blockReason ??= chunk.promptFeedback?.blockReason;
         const candidate = chunk.candidates?.[0];
