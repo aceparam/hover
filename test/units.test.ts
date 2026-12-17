@@ -499,3 +499,15 @@ describe('screenshot size per model', () => {
     expect(Math.abs(large.y - small.y)).toBeLessThanOrEqual(1);
   });
 });
+
+describe('reading the controls of a window', () => {
+  it('parses the helper output and ignores what it does not understand', async () => {
+    const { parseElements } = await import('../src/main/actions/drivers');
+    expect(parseElements('Button,10,20,30,40,Save, then close|Edit,-5,0,100,20,|Pane,1,1,1,1,x|garbage|Hyperlink,1,2,3,4,  More   info ')).toEqual([
+      { kind: 'button', x: 10, y: 20, width: 30, height: 40, name: 'Save, then close' },
+      { kind: 'text box', x: -5, y: 0, width: 100, height: 20, name: '' },
+      { kind: 'link', x: 1, y: 2, width: 3, height: 4, name: 'More info' },
+    ]);
+    expect(parseElements('')).toEqual([]);
+  });
+});

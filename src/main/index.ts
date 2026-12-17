@@ -1,8 +1,8 @@
 import path from 'node:path';
 import { app, BrowserWindow, globalShortcut, ipcMain, Menu, nativeImage, net, safeStorage, screen, shell, systemPreferences, Tray } from 'electron';
 import { PROVIDERS, type ApprovalDecision, type AppState, type ChatEvent, type PermissionStatus, type ProviderId, type Settings } from '../shared/types';
-import { inputControlStatus, perform, releaseKeyboard, shutDown, warmUp, type InputAction } from './actions/drivers';
-import { Agent } from './agent';
+import { inputControlStatus, listElements, perform, releaseKeyboard, shutDown, warmUp, type InputAction } from './actions/drivers';
+import { Agent, type ScreenTarget } from './agent';
 import { OAuthError, OpenAIOAuth, signedOut } from './auth/openai-oauth';
 import { barBounds, BAR_MIN_HEIGHT } from './bar';
 import { captureScreen } from './capture';
@@ -266,6 +266,16 @@ async function releaseFocus(): Promise<void> {
   await delay(80);
 }
 
+/** The controls of the front window with the desktop point at the middle of each (Windows only). */
+async function screenTargets(): Promise<ScreenTarget[] | null> {
+  const found = await listElements();
+  if (!found) return null;
+  return found.map((el) => {
+    const middle = screen.screenToDipPoint({ x: Math.round(el.x + el.width / 2), y: Math.round(el.y + el.height / 2) });
+    return { kind: el.kind, name: el.name, x: Math.round(middle.x), y: Math.round(middle.y) };
+  });
+}
+
 /** Converts desktop points (DIPs) to what the platform's input API expects. */
 function toDevice(action: InputAction): InputAction {
   if (action.type !== 'click' && action.type !== 'scroll') return action;
@@ -516,6 +526,7 @@ if (!app.requestSingleInstanceLock()) {
       perform: performAction,
       openUrl: (url) => shell.openExternal(url),
       releaseFocus,
+      elements: screenTargets,
       platform: process.platform,
     });
 

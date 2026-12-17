@@ -194,8 +194,8 @@ app.setPath('userData', ${JSON.stringify(path.join(tmp, 'target-data'))});
 app.whenReady().then(() => {
   const w = new BrowserWindow({ x: 43, y: 157, width: 150, height: 150, frame: false, alwaysOnTop: true, skipTaskbar: true, backgroundColor: '#000000' });
   w.setAlwaysOnTop(true, 'screen-saver');
-  w.webContents.on('page-title-updated', (e, title) => { if (title.startsWith('click ')) fs.writeFileSync(${JSON.stringify(report)}, title); });
-  w.loadURL('data:text/html,' + encodeURIComponent('<body style="margin:0;background:#000;overflow:hidden"><div id="t" style="position:absolute;left:77px;top:63px;width:28px;height:28px;background:#00ff00"></div><script>addEventListener("mousedown",e=>{document.title="click "+(e.clientX-91)+" "+(e.clientY-77)})</script></body>'));
+  w.webContents.on('page-title-updated', (e, title) => { if (title.startsWith('click ')) fs.writeFileSync(${JSON.stringify(report)}, title); if (title === 'pressed') fs.writeFileSync(${JSON.stringify(report + '.pressed')}, title); });
+  w.loadURL('data:text/html,' + encodeURIComponent('<body style="margin:0;background:#000;overflow:hidden"><div id="t" style="position:absolute;left:77px;top:63px;width:28px;height:28px;background:#00ff00"></div><button style="position:absolute;left:8px;top:112px;font:12px sans-serif" onclick="document.title=\\'pressed\\'">Press me</button><script>addEventListener("mousedown",e=>{if(e.target.id==="t"||e.target===document.body)document.title="click "+(e.clientX-91)+" "+(e.clientY-77)})</script></body>'));
   w.webContents.once('did-finish-load', () => fs.writeFileSync(${JSON.stringify(report + '.ready')}, 'ready'));
 });`,
       );
@@ -217,6 +217,17 @@ app.whenReady().then(() => {
         const [, dx, dy] = fs.readFileSync(report, 'utf8').split(' ').map(Number);
         assert.ok(Math.abs(dx) <= 5 && Math.abs(dy) <= 5, `the click landed ${dx},${dy} px from the centre of the square; ${said}`);
         step(`a target found by looking at the screenshot is clicked within ${Math.max(Math.abs(dx), Math.abs(dy))} px of its centre (${said.replace(/ Clicked it\./, '')})`);
+        if (process.platform === 'win32') {
+          // No aiming at all: Hover reads the window's controls, the stand-in model picks the button by its name.
+          await send('press the Press me button');
+          await lastAssistant().filter({ hasText: /Pressed it\.|No button named|Not done/ }).waitFor({ timeout: 90_000 });
+          const answer = await lastAssistant().innerText();
+          assert.match(answer, /Pressed it\./, `the stand-in model said: ${answer}`);
+          for (let i = 0; i < 50 && !fs.existsSync(`${report}.pressed`); i++) await new Promise((r) => setTimeout(r, 100));
+          assert.ok(fs.existsSync(`${report}.pressed`), `the button was never pressed: ${await trail()}`);
+          await page.locator('.tool', { hasText: 'Click the button “Press me”' }).first().waitFor();
+          step('a button chosen by name from the list of the window\'s controls is pressed, with no position from the model');
+        }
       } finally {
         target.kill();
       }

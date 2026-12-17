@@ -41,12 +41,15 @@ class FakeSession implements ChatSession {
   private sawImage = false;
   private image: ImageData | undefined;
   private phase = 0;
+  /** Everything Hover sent with the request, including its note about the screenshot. */
+  private listing = '';
 
   constructor(public model: string) {}
 
   addUser(text: string, image?: ImageData): void {
     // Hover appends a bracketed note about the screenshot; the scripts match on what the user wrote.
-    this.lastUser = text.replace(/\n\n\[Hover: [^\]]*\]$/, "");
+    this.listing = text;
+    this.lastUser = text.replace(/\n\n\[Hover: [\s\S]*\]$/, "");
     this.sawImage = Boolean(image);
     this.image = image;
     this.results = null;
@@ -89,6 +92,26 @@ class FakeSession implements ChatSession {
         return { stop: 'tools', toolCalls: [{ id: 'g1', name: 'click', input: { x: spot.x, y: spot.y } }] };
       }
       await say(this.results?.some((r) => r.isError) ? `Not done: ${this.results.map((r) => r.text).join(' ')}` : 'Clicked it.');
+      return { stop: 'end', toolCalls: [] };
+    }
+    // Picks a control by its name from the list Hover sends with a screenshot, as a real model would.
+    const press = /^press the (.+) button$/.exec(this.lastUser);
+    if (press && opts.tools.some((t) => t.name === 'click_element')) {
+      const listed = [this.listing, ...(this.results?.map((r) => r.text) ?? [])].join('\n');
+      const item = new RegExp(`^(\\d+) button "${press[1]}"`, 'm').exec(listed);
+      if (this.results?.some((r) => r.name === 'click_element')) {
+        await say(this.results.some((r) => r.isError) ? `Not done: ${this.results.map((r) => r.text).join(' ')}` : 'Pressed it.');
+        return { stop: 'end', toolCalls: [] };
+      }
+      if (item) {
+        await say(`It is item ${item[1]}. `);
+        return { stop: 'tools', toolCalls: [{ id: 'p1', name: 'click_element', input: { id: Number(item[1]) } }] };
+      }
+      // An app may only start describing itself once it has been asked: look again a few times.
+      if (this.phase++ < 5) {
+        return { stop: 'tools', toolCalls: [{ id: `w${this.phase}`, name: 'wait', input: { seconds: 0.5 } }, { id: `s${this.phase}`, name: 'take_screenshot', input: {} }] };
+      }
+      await say(`No button named ${press[1]} in the list: ${listed.slice(0, 1500)}`);
       return { stop: 'end', toolCalls: [] };
     }
     const typeMatch = /^type (.+) at (\d+),(\d+)$/.exec(this.lastUser);

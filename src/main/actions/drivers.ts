@@ -180,6 +180,14 @@ public static class HoverInput {
     return r.left + "," + r.top + "," + (r.right - r.left) + "," + (r.bottom - r.top);
   }
 
+  // The window the user is working in, for reading what can be clicked in it. Zero when there is none.
+  public static IntPtr Front(uint hoverPid) {
+    hover = hoverPid;
+    IntPtr h = GetForegroundWindow();
+    if (!Usable(h)) h = last;
+    return Usable(h) && !IsIconic(h) ? h : IntPtr.Zero;
+  }
+
   static string trace = "";
   static string history = "";
   static string seen = "";
@@ -383,10 +391,93 @@ function run(cmd: Command, timeoutMs = 15_000): Promise<void> {
   });
 }
 
+// Reads, through Windows UI Automation, the controls of the window the user is
+// working in: what kind each is, its name and where it is. A model that picks
+// one of these by number does not have to estimate a position on a picture.
+// Only names and positions are read, never the contents of a field. Compiled
+// separately, so that if it cannot be built the mouse and keyboard still work.
+const PS_SEE = `$HoverSeeOk = $false
+try {
+Add-Type -ReferencedAssemblies UIAutomationClient,UIAutomationTypes,WindowsBase -TypeDefinition @"
+using System; using System.Text; using System.Threading; using System.Collections.Generic; using System.Runtime.InteropServices; using System.Windows; using System.Windows.Automation;
+public static class HoverSee {
+  [StructLayout(LayoutKind.Sequential)] struct POINT { public int x; public int y; }
+  [DllImport("user32.dll")] static extern IntPtr WindowFromPoint(POINT p);
+  [DllImport("user32.dll")] static extern IntPtr GetAncestor(IntPtr h, uint flags);
+  [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr h, out uint pid);
+  static int busy;
+
+  // A slow app must not hold up the screenshot: after the time limit, whatever was found so far is returned.
+  public static string List(IntPtr front, uint hoverPid, int max, int timeoutMs) {
+    if (front == IntPtr.Zero) return "";
+    if (Interlocked.Exchange(ref busy, 1) == 1) return "";
+    var lines = new List<string>();
+    var t = new Thread(delegate() { try { Scan(front, hoverPid, max, lines); } catch { } finally { busy = 0; } });
+    t.IsBackground = true;
+    t.Start();
+    t.Join(timeoutMs);
+    lock (lines) { return String.Join("|", lines.ToArray()); }
+  }
+
+  static string Clean(string s) {
+    if (s == null) return "";
+    var b = new StringBuilder();
+    foreach (char c in s) { if (b.Length >= 80) break; b.Append(c < ' ' || c == '|' || c == 127 ? ' ' : c); }
+    return b.ToString().Trim();
+  }
+
+  static void Scan(IntPtr front, uint hoverPid, int max, List<string> lines) {
+    uint pid; GetWindowThreadProcessId(front, out pid);
+    ControlType[] kinds = { ControlType.Button, ControlType.Hyperlink, ControlType.MenuItem, ControlType.TabItem, ControlType.ListItem, ControlType.TreeItem, ControlType.CheckBox, ControlType.RadioButton, ControlType.ComboBox, ControlType.Edit, ControlType.SplitButton, ControlType.DataItem };
+    var types = new Condition[kinds.Length];
+    for (int i = 0; i < kinds.Length; i++) types[i] = new PropertyCondition(AutomationElement.ControlTypeProperty, kinds[i]);
+    var want = new AndCondition(new PropertyCondition(AutomationElement.IsOffscreenProperty, false), new PropertyCondition(AutomationElement.IsEnabledProperty, true), new OrCondition(types));
+    var cache = new CacheRequest();
+    cache.Add(AutomationElement.NameProperty); cache.Add(AutomationElement.ControlTypeProperty); cache.Add(AutomationElement.BoundingRectangleProperty); cache.Add(AutomationElement.NativeWindowHandleProperty);
+    using (cache.Activate()) {
+      // The front window, and the app's other windows: its open menus and drop-downs are windows of their own.
+      var tops = new List<AutomationElement>();
+      var handles = new List<int>();
+      try {
+        foreach (AutomationElement w in AutomationElement.RootElement.FindAll(TreeScope.Children, new PropertyCondition(AutomationElement.ProcessIdProperty, (int)pid))) {
+          tops.Add(w); handles.Add(w.Cached.NativeWindowHandle);
+        }
+      } catch { }
+      if (!handles.Contains(front.ToInt32())) { tops.Add(AutomationElement.FromHandle(front)); handles.Add(front.ToInt32()); }
+      var seen = new HashSet<string>();
+      for (int n = 0; n < tops.Count && n < 6; n++) {
+        AutomationElementCollection found;
+        try { found = tops[n].FindAll(TreeScope.Descendants, want); } catch { continue; }
+        foreach (AutomationElement e in found) {
+          try {
+            Rect r = e.Cached.BoundingRectangle;
+            if (r.IsEmpty || r.Width < 4 || r.Height < 4) continue;
+            POINT p; p.x = (int)(r.Left + r.Width / 2); p.y = (int)(r.Top + r.Height / 2);
+            // Skip what another window covers: only what is actually under that point can be clicked.
+            IntPtr root = GetAncestor(WindowFromPoint(p), 2);
+            uint owner; GetWindowThreadProcessId(root, out owner);
+            if (root.ToInt32() != handles[n] && owner != hoverPid) continue;
+            string kind = e.Cached.ControlType.ProgrammaticName.Replace("ControlType.", "");
+            string name = Clean(e.Cached.Name);
+            if (name.Length == 0 && kind != "Edit" && kind != "ComboBox" && kind != "CheckBox") continue;
+            string where = (int)r.Left + "," + (int)r.Top + "," + (int)r.Width + "," + (int)r.Height;
+            if (!seen.Add(where)) continue;
+            lock (lines) { lines.Add(kind + "," + where + "," + name); if (lines.Count >= max) return; }
+          } catch { }
+        }
+      }
+    }
+  }
+}
+"@
+$HoverSeeOk = $true
+} catch { }
+`;
+
 // Starting PowerShell and compiling the user32 bindings takes around a second.
 // Doing that once and keeping the process open makes each later action take
 // milliseconds. Actions are sent to it base64-encoded, one per line.
-const PS_HOST = `${PS_PRELUDE}[HoverInput]::Track(${process.pid})
+const PS_HOST = `${PS_PRELUDE}${PS_SEE}[HoverInput]::Track(${process.pid})
 [Console]::Out.WriteLine('READY')
 while ($true) {
   $line = [Console]::In.ReadLine()
@@ -512,6 +603,49 @@ export async function activeWindowRect(platform: NodeJS.Platform = process.platf
   try {
     const [x = NaN, y = NaN, width = NaN, height = NaN] = (await windowsHost.run(`$HoverNote = [HoverInput]::ActiveRect(${process.pid})\n`)).split(',').map(Number);
     return [x, y, width, height].every(Number.isFinite) && width > 0 && height > 0 ? { x, y, width, height } : null;
+  } catch {
+    return null;
+  }
+}
+
+/** Something in the front window that can be clicked: its kind, its name and its bounds in physical pixels. */
+export interface ScreenElement {
+  kind: string;
+  name: string;
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+}
+
+const ELEMENT_KINDS: Record<string, string> = {
+  Button: 'button', SplitButton: 'button', Hyperlink: 'link', MenuItem: 'menu item', TabItem: 'tab', ListItem: 'list item', TreeItem: 'tree item',
+  CheckBox: 'checkbox', RadioButton: 'radio button', ComboBox: 'drop-down', Edit: 'text box', DataItem: 'row',
+};
+
+/** Reads the helper's answer: entries separated by "|", each "Kind,left,top,width,height,name". */
+export function parseElements(text: string): ScreenElement[] {
+  const out: ScreenElement[] = [];
+  for (const entry of text.split('|')) {
+    const m = /^(\w+),(-?\d+),(-?\d+),(\d+),(\d+),(.*)$/.exec(entry);
+    const kind = m && ELEMENT_KINDS[m[1]!];
+    if (!m || !kind) continue;
+    out.push({ kind, x: Number(m[2]), y: Number(m[3]), width: Number(m[4]), height: Number(m[5]), name: m[6]!.replace(/\s+/g, ' ').trim() });
+  }
+  return out;
+}
+
+/**
+ * Windows: the buttons, links, fields and other controls of the window the
+ * user is working in, with their bounds in physical pixels. Null elsewhere or
+ * when they cannot be read; an empty list when the app does not describe itself.
+ */
+export async function listElements(platform: NodeJS.Platform = process.platform): Promise<ScreenElement[] | null> {
+  if (platform !== 'win32' || windowsHost.broken) return null;
+  try {
+    const pid = process.pid;
+    const answer = await windowsHost.run(`$HoverNote = if ($HoverSeeOk) { [HoverSee]::List([HoverInput]::Front(${pid}), ${pid}, 90, 1500) } else { '?' }\n`);
+    return answer === '?' ? null : parseElements(answer);
   } catch {
     return null;
   }

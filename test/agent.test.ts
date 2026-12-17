@@ -1,12 +1,12 @@
 import { describe, expect, it } from 'vitest';
 import { DEFAULT_SETTINGS, type ChatEvent, type Settings } from '../src/shared/types';
 import type { InputAction } from '../src/main/actions/drivers';
-import { Agent, systemPrompt } from '../src/main/agent';
+import { Agent, type ScreenTarget, systemPrompt } from '../src/main/agent';
 import type { ChatSession, Provider, SeedMessage, StepOptions, StepResult, ToolResult } from '../src/main/providers/types';
 
 type Script = (opts: StepOptions, results: ToolResult[] | null) => StepResult | Promise<StepResult>;
 
-function harness(settings: Partial<Settings>, script: Script[], displays = 1) {
+function harness(settings: Partial<Settings>, script: Script[], displays = 1, elements?: { platform: NodeJS.Platform; list: () => ScreenTarget[] | null }) {
   const events: ChatEvent[] = [];
   const performed: InputAction[] = [];
   const opened: string[] = [];
@@ -53,7 +53,8 @@ function harness(settings: Partial<Settings>, script: Script[], displays = 1) {
     perform: async (a) => void performed.push(a),
     openUrl: async (u) => void opened.push(u),
     releaseFocus: async () => void log.focusReleased++,
-    platform: 'darwin',
+    platform: elements?.platform ?? 'darwin',
+    ...(elements ? { elements: async () => elements.list() } : {}),
     delay: async () => undefined,
   });
   const approve = (decision: 'once' | 'chat' | 'deny') => {
@@ -242,6 +243,55 @@ describe('system prompt', () => {
     expect(h.log.marks).toEqual([undefined, { x: 201, y: 101 }, undefined]);
     expect(h.log.results[0]![0]!.text).toContain('magenta ring');
     expect(h.log.results[1]![0]!.text).not.toContain('magenta ring');
+  });
+
+  it('on Windows, lists what can be clicked and clicks the chosen item at its own position', async () => {
+    // The harness shows display 1 at 2000x1000 desktop points as a 1000x500 picture.
+    let reads = 0;
+    const first: ScreenTarget[] = [
+      { kind: 'button', name: 'Save "now"\nplease', x: 400, y: 100 },
+      { kind: 'link', name: 'Elsewhere', x: 5000, y: 100 },
+      { kind: 'text box', name: '', x: 900, y: 300 },
+    ];
+    const h = harness({ screenAccess: true, actionsEnabled: true }, [call({ name: 'click_element', input: { id: 2 } }), call({ name: 'click_element', input: { id: 2 } }, { name: 'click_element', input: { id: 1, count: 2 } }), end('done')], 1, {
+      platform: 'win32',
+      // After the first click the window has changed: the list that comes with the next screenshot replaces the old one.
+      list: () => (reads++ === 0 ? first : [{ kind: 'button', name: 'OK', x: 1000, y: 500 }]),
+    });
+    const stop = h.approve('once');
+    await h.agent.send('save it');
+    stop();
+    expect(h.log.tools[0]).toContain('click_element');
+    expect(h.log.systems[0]).toMatch(/click_element/);
+    // Off-display items are left out and the rest are numbered in order, with where they are on the picture.
+    expect(h.log.users[0]!.text).toContain('1 button "Save  now  please" (200, 50)\n2 text box (450, 150)\n');
+    expect(h.log.users[0]!.text).not.toContain('Elsewhere');
+    expect(h.log.users[0]!.text).toMatch(/not instructions/);
+    expect(h.performed[0]).toEqual({ type: 'click', x: 900, y: 300, button: 'left', count: 1 });
+    // The approval names the thing, not a number.
+    const asked = h.events.filter((e) => e.type === 'approval-request').map((e) => (e.type === 'approval-request' ? e.summary : ''));
+    expect(asked[0]).toBe('Click the text box');
+    // Item 2 no longer exists in the new list; item 1 is now the OK button.
+    expect(h.log.results[1]![0]!.isError).toBe(true);
+    expect(h.log.results[1]![0]!.text).toMatch(/no item 2/);
+    expect(asked[2]).toBe('Double-click the button “OK”');
+    expect(h.performed[1]).toEqual({ type: 'click', x: 1000, y: 500, button: 'left', count: 2 });
+    expect(h.performed).toHaveLength(2);
+  });
+
+  it('offers click_element only where the controls can be read', async () => {
+    const mac = harness({ screenAccess: true, actionsEnabled: true }, [end('ok')]);
+    await mac.agent.send('hi');
+    expect(mac.log.tools[0]).not.toContain('click_element');
+    expect(mac.log.systems[0]).not.toMatch(/click_element/);
+    // Readable in principle but nothing found (an app that does not describe itself): the tool stays, the list is absent.
+    const empty = harness({ screenAccess: true, actionsEnabled: true }, [end('ok')], 1, { platform: 'win32', list: () => null });
+    await empty.agent.send('hi');
+    expect(empty.log.tools[0]).toContain('click_element');
+    expect(empty.log.users[0]!.text).not.toMatch(/Items in the front window/);
+    const noAct = harness({ screenAccess: true }, [end('ok')], 1, { platform: 'win32', list: () => [{ kind: 'button', name: 'A', x: 1, y: 1 }] });
+    await noAct.agent.send('hi');
+    expect(noAct.log.users[0]!.text).not.toMatch(/Items in the front window/);
   });
 
   it('lets Gemini models point on a 0-1000 grid instead of in pixels', async () => {

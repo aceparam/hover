@@ -9,6 +9,8 @@ export interface ToolDef {
   group: 'screen' | 'action';
   /** Tools that take x/y need a screenshot to aim with, so they also need screen access. */
   needsCoordinates?: boolean;
+  /** Offered only where Hover can read the controls of the front window (Windows). */
+  needsElements?: boolean;
 }
 
 const xy = {
@@ -40,6 +42,22 @@ export const TOOLS: ToolDef[] = [
         count: { type: 'integer', enum: [1, 2], description: '2 for a double-click. Default 1.' },
       },
       ['x', 'y'],
+    ),
+  },
+  {
+    name: 'click_element',
+    group: 'action',
+    needsCoordinates: true,
+    needsElements: true,
+    description:
+      'Click one of the numbered items listed with the most recent screenshot. Hover clicks the exact middle of it, so prefer this to click whenever the thing you want is in the list.',
+    parameters: obj(
+      {
+        id: { type: 'integer', description: 'The number of the item in the list that came with the most recent screenshot.' },
+        button: { type: 'string', enum: ['left', 'right'], description: 'Mouse button. Default left.' },
+        count: { type: 'integer', enum: [1, 2], description: '2 for a double-click. Default 1.' },
+      },
+      ['id'],
     ),
   },
   {
@@ -90,10 +108,11 @@ export const TOOLS: ToolDef[] = [
   },
 ];
 
-export function availableTools(opts: { screen: boolean; actions: boolean }): ToolDef[] {
+export function availableTools(opts: { screen: boolean; actions: boolean; elements?: boolean }): ToolDef[] {
   return TOOLS.filter((t) => {
     if (t.group === 'screen') return opts.screen;
     if (!opts.actions) return false;
+    if (t.needsElements && !opts.elements) return false;
     return !t.needsCoordinates || opts.screen;
   });
 }
@@ -134,6 +153,8 @@ export function summarize(name: string, input: ToolInput): string {
       return typeof input.display === 'number' ? `Look at display ${input.display}` : 'Look at the screen';
     case 'click':
       return `${input.count === 2 ? 'Double-click' : input.button === 'right' ? 'Right-click' : 'Click'} at (${input.x}, ${input.y})`;
+    case 'click_element':
+      return `${input.count === 2 ? 'Double-click' : input.button === 'right' ? 'Right-click' : 'Click'} item ${input.id}`;
     case 'scroll':
       return `Scroll ${input.direction} at (${input.x}, ${input.y})`;
     case 'type_text':
