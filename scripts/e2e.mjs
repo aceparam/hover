@@ -352,13 +352,14 @@ $p = 0; [void][W.F]::GetWindowThreadProcessId([W.F]::GetForegroundWindow(), [ref
   await waitFor(async () => (await geometry()).win.height > bar.win.height + 30, 'the window to grow for the reply');
   const withReply = await geometry();
   assert.ok(withReply.win.height < 300, `a short reply needs a small window, got ${withReply.win.height}`);
-  assert.equal(withReply.win.y, bar.win.y);
+  assert.ok(Math.abs(withReply.win.y - bar.win.y) <= 1, 'the bar stays where it is while it grows');
   await shot('8-bar-reply');
   await page.click('#card-close');
-  await waitFor(async () => (await geometry()).win.height === bar.win.height, 'the window to shrink again');
+  await waitFor(async () => Math.abs((await geometry()).win.height - bar.win.height) <= 2, 'the window to shrink again');
   await page.click('#expand-btn');
   await page.waitForSelector('#app:not(.bar)');
-  await waitFor(async () => (await geometry()).win.width === panel.win.width, 'the full panel to come back');
+  // Within a pixel or two: at fractional display scaling Windows rounds window sizes.
+  await waitFor(async () => Math.abs((await geometry()).win.width - panel.win.width) <= 2, 'the full panel to come back');
   assert.equal(await page.locator('.msg.user').count(), 1, 'the conversation is still there in the full window');
   await page.click('[aria-label="New chat"]');
   await page.waitForSelector('.empty');
