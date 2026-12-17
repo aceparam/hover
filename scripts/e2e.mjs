@@ -206,7 +206,13 @@ app.whenReady().then(() => {
         await lastAssistant().filter({ hasText: /Clicked it\.|cannot see|Not done/ }).waitFor({ timeout: 60_000 });
         const said = await lastAssistant().innerText();
         assert.match(said, /Clicked it\./, `the stand-in model said: ${said}`);
-        await waitFor(() => fs.existsSync(report), `the target to be clicked (the model said: ${said})`);
+        const trail = async () => {
+          const texts = await page.locator('.msg.assistant, .tool').allInnerTexts();
+          const where = await app.evaluate(({ screen }) => ({ displays: screen.getAllDisplays().map((d) => ({ bounds: d.bounds, scale: d.scaleFactor })), cursor: screen.getCursorScreenPoint(), cursorPx: screen.dipToScreenPoint(screen.getCursorScreenPoint()) }));
+          return `${JSON.stringify(texts.slice(-4))} ${JSON.stringify(where)}`;
+        };
+        for (let i = 0; i < 50 && !fs.existsSync(report); i++) await new Promise((r) => setTimeout(r, 100));
+        if (!fs.existsSync(report)) throw new Error(`the click never reached the target: ${await trail()}`);
         const [, dx, dy] = fs.readFileSync(report, 'utf8').split(' ').map(Number);
         assert.ok(Math.abs(dx) <= 5 && Math.abs(dy) <= 5, `the click landed ${dx},${dy} px from the centre of the square; ${said}`);
         step(`a target found by looking at the screenshot is clicked within ${Math.max(Math.abs(dx), Math.abs(dy))} px of its centre (${said.replace(/ Clicked it\./, '')})`);
