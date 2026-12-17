@@ -367,6 +367,8 @@ describe('system prompt', () => {
     const prompt = systemPrompt('win32', { screen: true, actions: true });
     expect(prompt).toMatch(/exact middle/);
     expect(prompt).toMatch(/magenta ring/);
+    expect(prompt).toMatch(/watch for it yourself/);
+    expect(systemPrompt('win32', { screen: false, actions: true })).not.toMatch(/watch for it yourself/);
     expect(prompt).toMatch(/names the window that received it/);
     expect(systemPrompt('win32', { screen: false, actions: true })).not.toMatch(/magenta ring/);
   });
