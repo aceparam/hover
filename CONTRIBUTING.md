@@ -46,7 +46,7 @@ The layout of the source is described in the [README](README.md#layout).
 
 ## How pull requests are reviewed
 
-Maintainers review with the help of an AI reviewer defined in this repository (`.claude/agents/pr-reviewer.md`). It posts one comment on the pull request: straight away for branches of this repository, and for forks once a maintainer has added the `ai-review` label. It reads the diff without running your code and checks the safety rules below, supply-chain changes (dependencies, workflows, model downloads), correctness and tests. A maintainer makes the decision; the reviewer only reports. You can read its checklist to see what will be looked at.
+Maintainers review with the help of an AI reviewer defined in this repository (`.claude/agents/pr-reviewer.md`). It posts one comment on the pull request: straight away for branches of this repository, and for forks once a maintainer has started it. It reads the diff without running your code and checks the safety rules below, supply-chain changes (dependencies, workflows, model downloads), correctness and tests. A maintainer makes the decision; the reviewer only reports. You can read its checklist to see what will be looked at.
 
 ## Things that will not be merged
 

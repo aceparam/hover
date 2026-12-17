@@ -31,4 +31,4 @@ Floating desktop AI assistant (Electron + TypeScript). It can capture the screen
 
 Use the `review-pr` skill (`/review-pr <number>`). It reads the diff without running the contributor's code and hands it to the `pr-reviewer` agent.
 
-The same reviewer runs automatically in `.github/workflows/pr-review.yml` (fork pull requests only after a maintainer adds the `ai-review` label). That workflow has access to a secret on untrusted pull requests: never add a step to it that installs, builds or runs pull request code.
+The same reviewer runs automatically in `.github/workflows/pr-review.yml` (for fork pull requests a maintainer starts it by hand with the pull request number). That workflow has access to a secret while reading untrusted pull requests: never add a step to it that installs, builds or runs pull request code.

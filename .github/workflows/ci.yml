@@ -9,7 +9,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: ci-${{ github.ref }}
+  group: ci-${{ github.event.pull_request.number || github.sha }}
   # A newer push to a pull request replaces its run; every commit on main is tested to the end.
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
