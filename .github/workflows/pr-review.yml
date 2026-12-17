@@ -67,7 +67,7 @@ jobs:
           if [ -n "$KEY" ]; then echo "present=true" >> "$GITHUB_OUTPUT"; else echo "ANTHROPIC_API_KEY is not set: skipping the review."; fi
 
       # The base branch: the maintainers' own copy of the reviewer's instructions.
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v7
         if: steps.key.outputs.present == 'true'
         with:
           # On a pull request, the branch it targets; by hand, the default branch.
