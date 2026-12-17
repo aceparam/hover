@@ -10,6 +10,7 @@ import { FakeProvider } from './providers/fake';
 import { ProviderRegistry } from './providers';
 import { UserFacingError } from './providers/types';
 import { Store } from './store';
+import { checkForUpdate, RELEASES_PAGE, type UpdateInfo } from './update';
 
 const E2E = !app.isPackaged && process.env.HOVER_E2E === '1';
 if (E2E && process.env.HOVER_USER_DATA) app.setPath('userData', process.env.HOVER_USER_DATA);
@@ -130,6 +131,28 @@ function registerHotkey(accelerator: string): boolean {
 }
 
 /** Saves settings and tells the window, for changes made outside it (the tray menu). */
+let update: UpdateInfo | null = null;
+const UPDATE_EVERY_MS = 24 * 60 * 60 * 1000;
+
+function setUpdate(found: UpdateInfo | null): void {
+  if (found?.version === update?.version) return;
+  update = found;
+  if (win && !win.isDestroyed()) win.webContents.send('hover:update', update);
+  updateTrayMenu();
+}
+
+/** Asks GitHub whether a newer release exists, unless the user has turned that off. */
+async function lookForUpdate(): Promise<void> {
+  if (!store.getSettings().checkForUpdates) return setUpdate(null);
+  // Tests never reach the network: they name the "latest" version themselves, or skip the check.
+  if (E2E) {
+    const latest = process.env.HOVER_E2E_LATEST;
+    if (latest) setUpdate(await checkForUpdate(app.getVersion(), async () => ({ ok: true, json: async () => ({ tag_name: latest }) })));
+    return;
+  }
+  setUpdate(await checkForUpdate(app.getVersion()));
+}
+
 function applySettings(patch: Partial<Settings>): void {
   const settings = store.updateSettings(patch);
   if (win && !win.isDestroyed()) win.webContents.send('hover:settings', settings);
@@ -151,6 +174,7 @@ function updateTrayMenu(): void {
   tray.setContextMenu(
     Menu.buildFromTemplate([
       { label: 'Show Hover', click: showWindow },
+      ...(update ? [{ label: `Download Hover ${update.version}`, click: () => void shell.openExternal(RELEASES_PAGE) }] : []),
       ...(isLive ? [{ label: 'Stop live mode', click: () => live.stop() }] : []),
       { label: 'Listening', type: 'checkbox', checked: listening, click: (item) => applySettings({ listening: item.checked }) },
       { label: 'New chat', click: () => (agent.newChat(), showWindow()) },
@@ -226,6 +250,7 @@ function state(): AppState {
     version: app.getVersion(),
     hotkeyRegistered,
     credentialsPersistent: store.persistent,
+    update,
   };
 }
 
@@ -252,6 +277,7 @@ function registerIpc(): void {
     }
     if (typeof patch.launchAtLogin === 'boolean' && app.isPackaged) app.setLoginItemSettings({ openAtLogin: patch.launchAtLogin });
     const saved = store.updateSettings(patch);
+    if (saved.checkForUpdates !== before.checkForUpdates) void lookForUpdate();
     if (saved.actionsEnabled) warmUp();
     live.settingsChanged();
     updateTrayMenu();
@@ -443,6 +469,9 @@ if (!app.requestSingleInstanceLock()) {
       if (free) store.updateSettings({ hotkey: free });
     }
     win.once('ready-to-show', showWindow);
+    // Shortly after start, then once a day while Hover stays running.
+    setTimeout(() => void lookForUpdate(), E2E ? 0 : 8000);
+    setInterval(() => void lookForUpdate(), UPDATE_EVERY_MS).unref();
   });
 
   app.on('before-quit', () => {

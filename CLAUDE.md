@@ -15,7 +15,7 @@ Floating desktop AI assistant (Electron + TypeScript). It can capture the screen
 - `src/preload` — the only bridge to the renderer (`window.hover`)
 - `src/renderer` — sandboxed UI, voice and speech workers
 - `scripts/` — build, model download, end-to-end test
-- `.github/workflows` — CI, on-demand packaging, tag-driven draft releases
+- `.github/workflows` — CI, on-demand packaging, draft releases (by tag or started by hand)
 
 ## Rules that must hold
 

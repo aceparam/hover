@@ -55,7 +55,7 @@ const app = await electron.launch({
   // A recorded sentence stands in for the microphone.
   // HOVER_E2E_SCALE runs everything as on a high-DPI display (for example 2 for 200%).
   args: ['.', '--no-sandbox', ...(process.env.HOVER_E2E_SCALE ? [`--force-device-scale-factor=${process.env.HOVER_E2E_SCALE}`] : []), '--use-fake-device-for-media-stream', `--use-file-for-fake-audio-capture=${path.resolve('test/fixtures/speech.wav')}%noloop`],
-  env: { ...process.env, HOVER_E2E: '1', HOVER_E2E_FAKE: '1', HOVER_USER_DATA: path.join(tmp, 'data'), HOVER_E2E_LIVE_URL: `http://127.0.0.1:${liveHttp.address().port}` },
+  env: { ...process.env, HOVER_E2E: '1', HOVER_E2E_FAKE: '1', HOVER_E2E_LATEST: 'v99.0.0', HOVER_USER_DATA: path.join(tmp, 'data'), HOVER_E2E_LIVE_URL: `http://127.0.0.1:${liveHttp.address().port}` },
 });
 let failed = false;
 try {
@@ -276,6 +276,14 @@ $p = 0; [void][W.F]::GetWindowThreadProcessId([W.F]::GetForegroundWindow(), [ref
   await page.locator('.card:has-text("Controlling apps"), .card:has-text("Accessibility")').first().waitFor();
   await shot('4-settings');
   step('settings show providers and permissions');
+
+  // A newer release was "found" (the test names it; nothing is fetched): the notice shows, and can be switched off.
+  assert.match(await page.locator('#update-link').innerText(), /99\.0\.0 is available/);
+  await page.uncheck('#check-updates');
+  await page.locator('#update-link').waitFor({ state: 'detached' });
+  await page.check('#check-updates');
+  await page.locator('#update-link').waitFor();
+  step('a newer release is announced, and the check can be switched off');
 
   await page.keyboard.press('Escape');
   await page.click('[aria-label="New chat"]');

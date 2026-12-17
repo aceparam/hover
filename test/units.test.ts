@@ -9,6 +9,7 @@ import { quickThinking } from '../src/main/providers/google';
 import { parseCombo } from '../src/main/actions/keys';
 import { availableTools, summarize, TOOLS, validateInput } from '../src/main/actions/tools';
 import { Store } from '../src/main/store';
+import { checkForUpdate, isNewer, RELEASES_PAGE } from '../src/main/update';
 
 describe('geometry', () => {
   it('leaves images inside the limits alone', () => {
@@ -377,5 +378,38 @@ describe('live transcripts', () => {
     expect(segmenter.snapshot()?.audio.length).toBe(20 * FRAME);
     for (let i = 0; i < 40; i++) segmenter.push(frame, 0.01);
     expect(segmenter.snapshot()).toBeNull();
+  });
+});
+
+describe('update check', () => {
+  const reply = (body: unknown, ok = true) => async () => ({ ok, json: async () => body });
+
+  it('compares versions by number, not as text', () => {
+    expect(isNewer('v0.2.0', '0.1.0')).toBe(true);
+    expect(isNewer('0.10.0', '0.9.3')).toBe(true);
+    expect(isNewer('1.0.0', '0.99.99')).toBe(true);
+    expect(isNewer('0.1.0', '0.1.0')).toBe(false);
+    expect(isNewer('0.1.0', '0.2.0')).toBe(false);
+  });
+
+  it('ignores pre-releases and anything that is not a plain version', () => {
+    expect(isNewer('v0.2.0-beta.1', '0.1.0')).toBe(false);
+    expect(isNewer('latest', '0.1.0')).toBe(false);
+    expect(isNewer('9.9', '0.1.0')).toBe(false);
+  });
+
+  it('reports a newer release with the fixed release page as its link', async () => {
+    const found = await checkForUpdate('0.1.0', reply({ tag_name: 'v0.2.0', html_url: 'https://evil.example/download' }));
+    expect(found).toEqual({ version: '0.2.0', url: RELEASES_PAGE });
+  });
+
+  it('reports nothing for the same version, drafts, pre-releases, errors and bad replies', async () => {
+    expect(await checkForUpdate('0.2.0', reply({ tag_name: 'v0.2.0' }))).toBeNull();
+    expect(await checkForUpdate('0.1.0', reply({ tag_name: 'v0.2.0', draft: true }))).toBeNull();
+    expect(await checkForUpdate('0.1.0', reply({ tag_name: 'v0.2.0', prerelease: true }))).toBeNull();
+    expect(await checkForUpdate('0.1.0', reply({ tag_name: 'v0.2.0' }, false))).toBeNull();
+    expect(await checkForUpdate('0.1.0', reply(null))).toBeNull();
+    expect(await checkForUpdate('0.1.0', reply({ tag_name: 42 }))).toBeNull();
+    expect(await checkForUpdate('0.1.0', async () => { throw new Error('offline'); })).toBeNull();
   });
 });

@@ -1,5 +1,5 @@
 import { contextBridge, ipcRenderer } from 'electron';
-import type { HoverApi, ChatEvent, LiveEvent, Settings } from '../shared/types';
+import type { HoverApi, ChatEvent, LiveEvent, Settings, UpdateNotice } from '../shared/types';
 
 const invoke = (channel: string) => (...args: unknown[]) => ipcRenderer.invoke(`hover:${channel}`, ...args);
 
@@ -34,6 +34,7 @@ const api: HoverApi = {
   setLive: invoke('setLive'),
   liveAudio: (pcm) => ipcRenderer.send('hover:liveAudio', pcm),
   onLive: (cb) => subscribe<LiveEvent>('live', cb),
+  onUpdate: (cb) => subscribe<UpdateNotice | null>('update', cb),
 };
 
 contextBridge.exposeInMainWorld('hover', api);

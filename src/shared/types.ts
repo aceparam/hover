@@ -43,6 +43,8 @@ export interface Settings {
   fast: boolean;
   /** Voice: show words while they are spoken and start the model on a draft at the first pause. */
   planAhead: boolean;
+  /** Ask GitHub once a day whether a newer release exists. */
+  checkForUpdates: boolean;
 }
 
 export const DEFAULT_SETTINGS: Settings = {
@@ -57,6 +59,7 @@ export const DEFAULT_SETTINGS: Settings = {
   speakReplies: true,
   fast: true,
   planAhead: true,
+  checkForUpdates: true,
 };
 
 export type TranscriptItem =
@@ -107,6 +110,13 @@ export interface AppState {
   hotkeyRegistered: boolean;
   /** False when the OS has no keychain: credentials then last only until Hover quits. */
   credentialsPersistent: boolean;
+  /** A newer release, when one has been found. */
+  update: UpdateNotice | null;
+}
+
+export interface UpdateNotice {
+  version: string;
+  url: string;
 }
 
 /** The API exposed to the renderer as `window.hover`. */
@@ -139,4 +149,5 @@ export interface HoverApi {
   /** Microphone audio for live mode: 16 kHz, 16-bit mono PCM. */
   liveAudio(pcm: ArrayBuffer): void;
   onLive(cb: (e: LiveEvent) => void): () => void;
+  onUpdate(cb: (update: UpdateNotice | null) => void): () => void;
 }

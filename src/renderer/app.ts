@@ -128,6 +128,7 @@ function renderHeader(): HTMLElement {
       icon('chevron'),
     ),
     h('div', { class: 'spacer' }),
+    state.update ? h('button', { class: 'update-btn', id: 'update-btn', title: `Hover ${state.update.version} is available. You have ${state.version}.`, onClick: () => api.openExternal(state.update!.url) }, `Update to ${state.update.version}`) : null,
     h('button', { class: 'icon-btn', title: 'New chat', 'aria-label': 'New chat', onClick: () => api.newChat() }, icon('plus')),
     h('button', { class: 'icon-btn', id: 'settings-btn', title: 'Settings', 'aria-label': 'Settings', onClick: openSettings }, icon('gear')),
     h('button', { class: 'icon-btn', title: 'Hide (Esc)', 'aria-label': 'Hide', onClick: () => api.hide() }, icon('close')),
@@ -819,8 +820,18 @@ function renderSettings(): HTMLElement {
         })(),
         h('span', {}, h('strong', {}, 'Open Hover when I log in')),
       ),
+      h(
+        'label',
+        { class: 'check' },
+        (() => {
+          const box = h('input', { type: 'checkbox', id: 'check-updates', onChange: () => setSetting({ checkForUpdates: box.checked }) });
+          box.checked = s.checkForUpdates;
+          return box;
+        })(),
+        h('span', {}, h('strong', {}, 'Tell me about new versions'), h('small', {}, 'Once a day Hover asks GitHub for the latest release number. It never downloads or installs anything itself.')),
+      ),
     ),
-    h('div', { class: 'sheet-foot' }, h('span', {}, `Hover ${state.version}`), h('button', { class: 'btn danger', onClick: () => api.quit() }, 'Quit Hover')),
+    h('div', { class: 'sheet-foot' }, h('span', {}, `Hover ${state.version}`, state.update ? h('a', { href: state.update.url, id: 'update-link' }, ` · ${state.update.version} is available`) : null), h('button', { class: 'btn danger', onClick: () => api.quit() }, 'Quit Hover')),
   );
   return sheet;
 }
@@ -941,6 +952,10 @@ async function init(): Promise<void> {
   speaker.language = state.settings.voiceLanguage;
   if (state.settings.speakReplies) speaker.warmUp();
   api.onLive((e) => void onLiveEvent(e));
+  api.onUpdate((found) => {
+    state.update = found;
+    render();
+  });
   api.onSettings((settings) => {
     state.settings = settings;
     void syncVoice().then(render);

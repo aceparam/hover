@@ -129,6 +129,7 @@ API keys are billed per use by the provider, separately from any chat subscripti
 - **Listening is off until you turn it on, and audio stays on your computer.** With Listen on, the microphone stays open (also while Hover is hidden; the tray icon says "listening"). Speech is detected and turned into text by models that ship inside the app ([Silero VAD](https://huggingface.co/onnx-community/silero-vad), MIT, and [Whisper base](https://huggingface.co/onnx-community/whisper-base), Apache-2.0). No audio is stored or sent anywhere; only the resulting text goes to your chosen provider, exactly like a typed message. Approving an action still takes a click: it cannot be done by voice, so something said near your computer cannot make Hover act.
 - **Live mode streams to Google while it is on.** With Live on, your microphone audio and (while Screen is on) a picture of your screen about once a second go to Google's Gemini Live API continuously, not only when you ask something. That is the point of the mode and the reason it is fast, and it is different from Listen, where audio never leaves your computer. Live is never on by itself: it starts when you click it, stops when you click it again or quit, and does not come back on after a restart. The tray icon says so while it is on. Google's terms for your API key apply; on the free tier Google may use what you send to improve its products.
 - **Chats are not saved.** A conversation lives in memory until you start a new chat or quit.
+- **One request that is not to your model provider: the update check.** Once a day Hover asks GitHub's public API for the number of the latest release, and shows "Update to …" if yours is older. The request carries nothing about you or what you do, and Hover never downloads or installs anything itself; the button opens the release page. Turn it off under Settings → General → "Tell me about new versions".
 
 ## Using it
 
@@ -209,4 +210,4 @@ The installers also bundle speech models that keep their own licences: [Whisper 
 
 - **Code signing and notarization** (an Apple Developer ID and a Windows certificate are paid). Needed for installers that open without warnings and keep their permissions across updates.
 - **A domain or website**, and anything else that costs money.
-- **Publishing releases.** Pushing a `v<version>` tag builds all installers and prepares a draft on the Releases page; a maintainer publishes it.
+- **Automatic updates.** Hover tells you when a newer release exists but does not install it; installing updates safely needs signed builds.

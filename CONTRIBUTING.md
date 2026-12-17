@@ -57,6 +57,12 @@ Hover can see a screen and control a computer, so some lines are fixed:
 - No credentials in the repository, in logs or in test fixtures.
 - Model output is never trusted: tool inputs stay validated, and text typed into apps is always passed as data.
 
+## Cutting a release (maintainers)
+
+1. Raise `version` in `package.json` (and `package-lock.json`, with `npm version <new> --no-git-tag-version`) through a pull request.
+2. Once it is merged and CI is green: Actions → **Release** → **Run workflow** on `main`. It builds the installers for all three systems and prepares a **draft** release with checksums. Pushing a `v<version>` tag does the same.
+3. Read the draft on the Releases page, edit the notes, and press **Publish**. Publishing creates the tag. Installed copies of Hover then tell their users a new version exists.
+
 ## Licence
 
 By contributing you agree that your contribution is released under the [MIT licence](LICENSE).
