@@ -195,7 +195,7 @@ app.whenReady().then(() => {
   const w = new BrowserWindow({ x: 43, y: 157, width: 150, height: 150, frame: false, alwaysOnTop: true, skipTaskbar: true, backgroundColor: '#000000' });
   w.setAlwaysOnTop(true, 'screen-saver');
   w.webContents.on('page-title-updated', (e, title) => { if (title.startsWith('click ')) fs.writeFileSync(${JSON.stringify(report)}, title); if (title === 'pressed') fs.writeFileSync(${JSON.stringify(report + '.pressed')}, title); });
-  w.loadURL('data:text/html,' + encodeURIComponent('<body style="margin:0;background:#000;overflow:hidden"><div id="t" style="position:absolute;left:77px;top:63px;width:28px;height:28px;background:#00ff00"></div><button style="position:absolute;left:8px;top:112px;font:12px sans-serif" onclick="document.title=\\'pressed\\'">Press me</button><script>addEventListener("mousedown",e=>{if(e.target.id==="t"||e.target===document.body)document.title="click "+(e.clientX-91)+" "+(e.clientY-77)})</script></body>'));
+  w.loadURL('data:text/html,' + encodeURIComponent('<body style="margin:0;background:#000;overflow:hidden"><div id="t" style="position:absolute;left:77px;top:63px;width:28px;height:28px;background:#00ff00"></div><button style="position:absolute;left:8px;top:112px;font:12px sans-serif" onclick="document.title=\\'pressed\\'">Press me</button><script>addEventListener("mousedown",e=>{if(e.target.id==="t"||e.target===document.body)document.title="click "+(e.clientX-91)+" "+(e.clientY-77)+" "+(window.n=(window.n||0)+1)})</script></body>'));
   w.webContents.once('did-finish-load', () => fs.writeFileSync(${JSON.stringify(report + '.ready')}, 'ready'));
 });`,
       );
@@ -217,6 +217,17 @@ app.whenReady().then(() => {
         const [, dx, dy] = fs.readFileSync(report, 'utf8').split(' ').map(Number);
         assert.ok(Math.abs(dx) <= 5 && Math.abs(dy) <= 5, `the click landed ${dx},${dy} px from the centre of the square; ${said}`);
         step(`a target found by looking at the screenshot is clicked within ${Math.max(Math.abs(dx), Math.abs(dy))} px of its centre (${said.replace(/ Clicked it\./, '')})`);
+        // The same target again through the enlarged view: the stand-in model asks to look closer and aims on that picture.
+        fs.rmSync(report, { force: true });
+        await send('zoom in and click the green square');
+        await lastAssistant().filter({ hasText: /Clicked it through|cannot see a green square in the enlarged|Not done/ }).waitFor({ timeout: 60_000 });
+        const zoomed = await lastAssistant().innerText();
+        assert.match(zoomed, /Clicked it through/, `the stand-in model said: ${zoomed}`);
+        for (let i = 0; i < 50 && !fs.existsSync(report); i++) await new Promise((r) => setTimeout(r, 100));
+        if (!fs.existsSync(report)) throw new Error(`the click through the enlarged view never reached the target: ${await trail()}`);
+        const [, zx, zy] = fs.readFileSync(report, 'utf8').split(' ').map(Number);
+        assert.ok(Math.abs(zx) <= 3 && Math.abs(zy) <= 3, `through the enlarged view the click landed ${zx},${zy} px from the centre; ${zoomed}`);
+        step(`a click aimed on an enlarged view lands within ${Math.max(Math.abs(zx), Math.abs(zy))} px of the target's centre`);
         if (process.platform === 'win32') {
           // No aiming at all: Hover reads the window's controls, the stand-in model picks the button by its name.
           await send('press the Press me button');
@@ -366,6 +377,7 @@ $p = 0; [void][W.F]::GetWindowThreadProcessId([W.F]::GetForegroundWindow(), [ref
   const logFile = path.join(tmp, 'data', 'logs', 'hover-diagnostics.log');
   assert.ok(!fs.existsSync(logFile), 'no log is written while the setting is off');
   await page.check('#diagnostics');
+  await waitFor(() => fs.existsSync(logFile), 'the diagnostics log to start');
   await page.keyboard.press('Escape');
   await page.fill('#input', 'a private sentence that must not be logged');
   await page.keyboard.press('Enter');

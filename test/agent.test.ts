@@ -7,9 +7,10 @@ import type { ChatSession, Provider, SeedMessage, StepOptions, StepResult, ToolR
 
 type Script = (opts: StepOptions, results: ToolResult[] | null) => StepResult | Promise<StepResult>;
 
-function harness(settings: Partial<Settings>, script: Script[], displays = 1, elements?: { platform: NodeJS.Platform; list: () => ScreenTarget[] | null }) {
+function harness(settings: Partial<Settings>, script: Script[], displays = 1, elements?: { platform: NodeJS.Platform; list: () => ScreenTarget[] | null }, looks?: () => Uint8Array) {
   const events: ChatEvent[] = [];
   const performed: InputAction[] = [];
+  const regions: unknown[] = [];
   const opened: string[] = [];
   const log = { users: [] as { text: string; image: boolean }[], results: [] as ToolResult[][], tools: [] as string[][], seeds: [] as SeedMessage[][], captures: 0, focusReleased: 0, marks: [] as unknown[], limits: [] as unknown[], systems: [] as string[], undone: 0, fast: [] as unknown[], schemas: [] as string[] };
   let stepIndex = 0;
@@ -44,12 +45,14 @@ function harness(settings: Partial<Settings>, script: Script[], displays = 1, el
     getProvider: makeProvider,
     emit: (e) => events.push(e),
     // With several displays they sit side by side, 2000 wide each; the user is working on the second.
-    capture: async (display, mark, limit) => {
+    capture: async (display, mark, limit, region) => {
+      regions.push(region);
+      if (region) return { image: { mediaType: 'image/jpeg', base64: 'AA' }, frame: { image: { width: 900, height: 600 }, bounds: region }, display: { index: 1, count: displays }, marked: Boolean(mark) };
       log.captures++;
       log.marks.push(mark);
       log.limits.push(limit);
       const index = display !== undefined && display >= 1 && display <= displays ? display : Math.min(2, displays);
-      return { image: { mediaType: 'image/jpeg', base64: 'AA' }, frame: { image: { width: 1000, height: 500 }, bounds: { x: (index - 1) * 2000, y: 0, width: 2000, height: 1000 } }, display: { index, count: displays }, marked: Boolean(mark) };
+      return { image: { mediaType: 'image/jpeg', base64: 'AA' }, frame: { image: { width: 1000, height: 500 }, bounds: { x: (index - 1) * 2000, y: 0, width: 2000, height: 1000 } }, display: { index, count: displays }, marked: Boolean(mark), look: looks?.() };
     },
     perform: async (a) => void performed.push(a),
     openUrl: async (u) => void opened.push(u),
@@ -69,7 +72,7 @@ function harness(settings: Partial<Settings>, script: Script[], displays = 1, el
     return () => clearInterval(timer);
   };
   const handled = new Set<string>();
-  return { agent, events, performed, opened, log, current, approve };
+  return { agent, events, performed, opened, log, current, approve, regions };
 }
 
 const end = (text: string): Script => (opts) => (opts.onText(text), { stop: 'end', toolCalls: [] });
@@ -333,6 +336,88 @@ describe('system prompt', () => {
     stop();
     expect(results[0]!.isError).toBeFalsy();
     expect(h.performed).toEqual([{ type: 'click', x: 351, y: 226, button: 'left', count: 1 }]);
+  });
+
+  it('shows an enlarged part of the screen on request, and maps a click on it back to the desktop', async () => {
+    // Display 1 is 2000x1000 desktop points shown as 1000x500. Zooming at picture (500, 250) is desktop (1001, 501).
+    const h = harness({ screenAccess: true, actionsEnabled: true }, [call({ name: 'zoom', input: { x: 500, y: 250 } }), call({ name: 'click', input: { x: 450, y: 300 } }), end('done')]);
+    const stop = h.approve('once');
+    await h.agent.send('tick the small box');
+    stop();
+    expect(h.log.tools[0]).toContain('zoom');
+    // A third of the view around the point: 667x333 desktop points.
+    expect(h.regions[1]).toEqual({ x: 668, y: 335, width: 667, height: 333 });
+    expect(h.log.results[0]![0]!.text).toMatch(/Enlarged view .* It is 900x600 pixels/);
+    expect(h.log.results[0]![0]!.image).toBeTruthy();
+    // Looking closer needs no approval; the click does, and lands at the middle of the enlarged picture = the middle of the region.
+    expect(h.events.filter((e) => e.type === 'approval-request')).toHaveLength(1);
+    expect(h.performed).toEqual([{ type: 'click', x: 1002, y: 502, button: 'left', count: 1 }]);
+    // After the click the model sees the whole display again.
+    expect(h.regions[2]).toBeUndefined();
+    // Without Act there is nothing to aim, so no zoom.
+    const look = harness({ screenAccess: true }, [end('ok')]);
+    await look.agent.send('hi');
+    expect(look.log.tools[0]).not.toContain('zoom');
+  });
+
+  it('says when a click changed nothing on screen, and refuses the same click a third time', async () => {
+    const still = new Uint8Array(100).fill(7);
+    const click = call({ name: 'click', input: { x: 100, y: 100 } });
+    const h = harness({ screenAccess: true, actionsEnabled: true }, [click, click, click, call({ name: 'click', input: { x: 300, y: 100 } }), end('done')], 1, undefined, () => still);
+    const stop = h.approve('once');
+    await h.agent.send('press it');
+    stop();
+    expect(h.log.results[0]![0]!.text).toMatch(/looks exactly as it did before the click/);
+    expect(h.log.results[1]![0]!.text).toMatch(/looks exactly as it did before the click/);
+    expect(h.log.results[2]![0]!.isError).toBe(true);
+    expect(h.log.results[2]![0]!.text).toMatch(/unchanged twice/);
+    // A different place is still allowed.
+    expect(h.log.results[3]![0]!.isError).toBeFalsy();
+    expect(h.performed).toHaveLength(3);
+  });
+
+  it('says nothing about an unchanged screen when the screen did change', async () => {
+    let n = 0;
+    const h = harness({ screenAccess: true, actionsEnabled: true }, [call({ name: 'click', input: { x: 100, y: 100 } }), end('done')], 1, undefined, () => new Uint8Array(100).fill(n++ * 60));
+    const stop = h.approve('once');
+    await h.agent.send('press it');
+    stop();
+    expect(h.log.results[0]![0]!.text).not.toMatch(/exactly as it did/);
+  });
+
+  it('reads the window again before clicking a listed item after an earlier action in the same batch', async () => {
+    const first: ScreenTarget[] = [
+      { kind: 'button', name: 'Open', x: 100, y: 100 },
+      { kind: 'button', name: 'Save', x: 400, y: 100 },
+      { kind: 'button', name: 'Row', x: 400, y: 300 },
+      { kind: 'button', name: 'Gone', x: 600, y: 300 },
+    ];
+    // After the first click the window rearranged: Save moved, there are now two Rows elsewhere, Gone is gone.
+    const later: ScreenTarget[] = [
+      { kind: 'button', name: 'Save', x: 400, y: 160 },
+      { kind: 'button', name: 'Row', x: 400, y: 360 },
+      { kind: 'button', name: 'Row', x: 400, y: 420 },
+    ];
+    let reads = 0;
+    const h = harness(
+      { screenAccess: true, actionsEnabled: true },
+      [call({ name: 'click_element', input: { id: 1 } }, { name: 'click_element', input: { id: 2 } }, { name: 'click_element', input: { id: 3 } }, { name: 'click_element', input: { id: 4 } }), end('done')],
+      1,
+      { platform: 'win32', list: () => (reads++ === 0 ? first : later) },
+    );
+    const stop = h.approve('once');
+    await h.agent.send('open then save');
+    stop();
+    const r = h.log.results[0]!;
+    // The first click trusts the list it was shown with; Save is followed to where it is now.
+    expect(h.performed).toEqual([
+      { type: 'click', x: 100, y: 100, button: 'left', count: 1 },
+      { type: 'click', x: 400, y: 160, button: 'left', count: 1 },
+    ]);
+    // Two candidates, or none: nothing is clicked.
+    expect(r[2]!.isError).toBe(true);
+    expect(r[2]!.text).toMatch(/no longer where it was/);
+    expect(r[3]!.isError).toBe(true);
   });
 
   it('offers click_element only where the controls can be read', async () => {

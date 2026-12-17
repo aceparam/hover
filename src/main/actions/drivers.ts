@@ -284,7 +284,8 @@ public static class HoverInput {
       if (c == '\\n') { Vk(0x0D, false); Vk(0x0D, true); }
       else if (c == '\\t') { Vk(0x09, false); Vk(0x09, true); }
       else { Key(0, c, 4); Key(0, c, 6); }
-      Thread.Sleep(6);
+      // Windows 11 Notepad drops characters sent closer together than this.
+      Thread.Sleep(10);
     }
   }
 }

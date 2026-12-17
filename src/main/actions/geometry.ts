@@ -185,3 +185,39 @@ export function drawRing(pixels: Uint8Array, width: number, height: number, cx: 
     }
   }
 }
+
+/**
+ * The part of a view shown enlarged when the model asks to look closer: a
+ * third of its width and height around the point, kept inside the view.
+ */
+export function zoomRegion(view: Rect, point: { x: number; y: number }): Rect {
+  const width = Math.min(view.width, Math.max(60, Math.round(view.width / 3)));
+  const height = Math.min(view.height, Math.max(60, Math.round(view.height / 3)));
+  const x = Math.min(Math.max(Math.round(point.x - width / 2), view.x), view.x + view.width - width);
+  const y = Math.min(Math.max(Math.round(point.y - height / 2), view.y), view.y + view.height - height);
+  return { x, y, width, height };
+}
+
+/** Width of the small grey copy of a screenshot kept to tell whether the screen changed. */
+export const LOOK_WIDTH = 320;
+
+/** A small grey copy of a 4-bytes-per-pixel bitmap: one byte per pixel. */
+export function greyCopy(pixels: Uint8Array | Buffer): Uint8Array {
+  const out = new Uint8Array(pixels.length >> 2);
+  for (let i = 0, j = 0; j < out.length; i += 4, j++) out[j] = (pixels[i]! + 2 * pixels[i + 1]! + pixels[i + 2]!) >> 2;
+  return out;
+}
+
+/**
+ * Whether two small grey copies show the same screen. A couple of differing
+ * pixels (a blinking caret, a clock) still count as the same; anything a click
+ * normally causes (a pressed button, a tick, a menu) does not.
+ */
+export function sameLook(a: Uint8Array | undefined, b: Uint8Array | undefined): boolean | null {
+  if (!a || !b || a.length !== b.length || a.length === 0) return null;
+  let differing = 0;
+  for (let i = 0; i < a.length; i++) {
+    if (Math.abs(a[i]! - b[i]!) > 20 && ++differing > 2) return false;
+  }
+  return true;
+}

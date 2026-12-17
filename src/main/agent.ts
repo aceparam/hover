@@ -1,7 +1,7 @@
 import crypto from 'node:crypto';
 import type { ApprovalDecision, ChatEvent, ProviderId, Settings, TranscriptItem } from '../shared/types';
 import type { InputAction } from './actions/drivers';
-import { type ImageLimit, imageLimitFor, type ScreenFrame, toDesktopPoint, toImagePoint } from './actions/geometry';
+import { type ImageLimit, imageLimitFor, type Rect as Region, sameLook, type ScreenFrame, toDesktopPoint, toImagePoint, zoomRegion } from './actions/geometry';
 import { instantCommand } from './actions/instant';
 import { parseCombo } from './actions/keys';
 import { checkClick, mismatchMessage, type Rect } from './actions/target';
@@ -19,7 +19,8 @@ export interface AgentDeps {
   getProvider(id: ProviderId): Provider;
   emit(event: ChatEvent): void;
   /** Captures a display: the given one (1 = leftmost), else the one the user is working on. */
-  capture(display?: number, mark?: { x: number; y: number }, limit?: ImageLimit): Promise<{ image: ImageData; frame: ScreenFrame; display?: { index: number; count: number }; marked?: boolean }>;
+  /** With a region (desktop points), only that part is shown, enlarged. look is a small grey copy for telling whether the screen changed. */
+  capture(display?: number, mark?: { x: number; y: number }, limit?: ImageLimit, region?: Region): Promise<{ image: ImageData; frame: ScreenFrame; display?: { index: number; count: number }; marked?: boolean; look?: Uint8Array }>;
   /** Performs a mouse/keyboard action. Coordinates are desktop points. */
   /** May resolve with the title of the window that received keystrokes. */
   perform(action: InputAction): Promise<string | void>;
@@ -65,6 +66,7 @@ export function precisionRules(where: 'screenshot' | 'frames', elements = false)
           ]
         : []),
       ...(elements ? [] : ['- Pass target with every position click: the name of what you mean to click, as shown on screen ("Eight", "Sign in", "Close"). The user sees it on the approval card.']),
+      ...(where === 'screenshot' ? ['- For anything small or in a crowded area, call zoom on it first: you get an enlarged picture of that area, and a position taken from the enlarged picture is far more exact.'] : []),
       `- Take every position from the most recent ${look} only. Once anything has moved (a scroll, a new window, a menu opening, a page loading), earlier positions are wrong: look again before clicking.`,
       '- Aim at the exact middle of the thing you want: the middle of a button, of an icon, of a link\'s text, of the empty area inside a text field. Never aim at an edge, at a label beside a field, or at the gap between two controls.',
       '- Before giving a position, find the left, right, top and bottom of the target and use the midpoint. For small targets (icons, checkboxes, close buttons, tabs) be especially careful: a few units off is a miss.',
@@ -121,6 +123,8 @@ export function systemPrompt(platform: NodeJS.Platform, opts: { screen: boolean;
   }
   return lines.join('\n\n');
 }
+
+const near = (a: { x: number; y: number }, b: { x: number; y: number }) => Math.abs(a.x - b.x) <= 4 && Math.abs(a.y - b.y) <= 4;
 
 /** Time given to the screen to react to an action before it is photographed for the model. */
 const SETTLE_MS = 400;
@@ -184,6 +188,16 @@ export class Agent {
   private targets: ScreenTarget[] = [];
   /** Whether this turn reads the front window's controls to go with each screenshot. */
   private useElements = false;
+  /** False once something has been done since the list was read: the window may no longer match it. */
+  private listFresh = false;
+  /** The display the latest screenshot showed, so a closer look stays on it. */
+  private lastDisplay: number | undefined;
+  /** A small grey copy of the latest whole-display screenshot, to tell whether an action changed anything. */
+  private lastLook: Uint8Array | undefined;
+  /** A click that was followed by an unchanged screen, and how many times in a row. */
+  private deadClick: { x: number; y: number; times: number } | undefined;
+  /** The last point clicked in the batch being run. */
+  private batchClick: { x: number; y: number } | undefined;
   private draft: Draft | null = null;
   /** The request the latest prepare() asked for; older ones still queued give way to it. */
   private wanted: string | null = null;
@@ -400,6 +414,7 @@ export class Agent {
       try {
         this.pinnedDisplay = undefined;
         this.lastClick = undefined;
+        this.deadClick = undefined;
         const shot = await this.look(undefined, undefined);
         screenshot = shot.image;
         const notes: string[] = [];
@@ -489,6 +504,7 @@ export class Agent {
   /** Runs one batch of tool calls. Always returns exactly one result per call. */
   private async runTools(calls: ToolCall[], offered: ToolDef[], screenOn: boolean, signal: AbortSignal): Promise<ToolResult[]> {
     const results: ToolResult[] = [];
+    this.batchClick = undefined;
     let acted = false;
     let focusReleased = false;
     let screenshotInBatch = false;
@@ -529,7 +545,13 @@ export class Agent {
       }
 
       try {
-        if (tool.name === 'take_screenshot') {
+        if (tool.name === 'zoom') {
+          const region = zoomRegion(this.lastFrame?.bounds ?? { x: 0, y: 0, width: 0, height: 0 }, this.point(input));
+          const shot = await this.look(this.lastDisplay, this.lastClick, region);
+          const how = this.seen(shot);
+          screenshotInBatch = true;
+          results.push({ id: call.id, name: call.name, text: `Enlarged view of the area around that point. It is now the most recent screenshot: take positions from it. ${how}${this.ringNote(shot)}`, image: shot.image });
+        } else if (tool.name === 'take_screenshot') {
           const wanted = typeof input.display === 'number' ? input.display : this.pinnedDisplay;
           const shot = await this.look(wanted, this.lastClick);
           if (typeof input.display === 'number' && shot.display && shot.display.index !== input.display) {
@@ -548,6 +570,7 @@ export class Agent {
           // Where the input went, when the system can tell us. A window title is outside text: kept short and labelled.
           const target = ((await this.runAction(tool.name, input)) || '').replace(/\s+/g, ' ').trim().slice(0, 80);
           acted = acted || tool.name !== 'wait';
+          if (tool.name !== 'wait') this.listFresh = false;
           screenshotInBatch = false;
           const pointer = tool.name === 'click' || tool.name === 'click_element' || tool.name === 'scroll';
           const note = !target
@@ -575,10 +598,20 @@ export class Agent {
       if (last) {
         try {
           await this.delay(SETTLE_MS);
+          const before = this.lastLook;
+          const clicked = this.batchClick as { x: number; y: number } | undefined;
           const shot = await this.look(this.pinnedDisplay, this.lastClick);
           const how = this.seen(shot);
           last.image = shot.image;
           last.text = `${last.text} The attached screenshot shows ${describeDisplay(shot.display)} after this action. ${how}${this.ringNote(shot)}`;
+          // A click that leaves the screen exactly as it was has usually missed. Say so, and remember it.
+          if (clicked && sameLook(before, shot.look) === true) {
+            const again = this.deadClick && near(this.deadClick, clicked) ? this.deadClick.times + 1 : 1;
+            this.deadClick = { ...clicked, times: again };
+            last.text += ' Note: the screen looks exactly as it did before the click, so it probably missed or did nothing. Do not repeat the same click: check the target, look closer with zoom, pick the item from the list, or use the keyboard.';
+          } else if (clicked) {
+            this.deadClick = undefined;
+          }
         } catch {
           /* the action still succeeded; the model can call take_screenshot */
         }
@@ -595,16 +628,19 @@ export class Agent {
   }
 
   /** Takes a screenshot and, where the system offers it, reads what can be clicked in the front window at the same moment. */
-  private async look(display: number | undefined, mark: { x: number; y: number } | undefined) {
+  private async look(display: number | undefined, mark: { x: number; y: number } | undefined, region?: Region) {
     const [shot, elements] = await Promise.all([
-      this.deps.capture(display, mark, this.imageLimit),
+      this.deps.capture(display, mark, this.imageLimit, region),
       this.useElements ? this.deps.elements!().catch(() => null) : null,
     ]);
     return { ...shot, elements };
   }
 
   /** Remembers what the model is looking at, and says how to point at it. */
-  private seen(shot: { frame: ScreenFrame; elements?: ScreenTarget[] | null }): string {
+  private seen(shot: { frame: ScreenFrame; elements?: ScreenTarget[] | null; display?: { index: number }; look?: Uint8Array }): string {
+    this.lastDisplay = shot.display?.index ?? this.lastDisplay;
+    this.lastLook = shot.look;
+    this.listFresh = true;
     const frame = this.grid ? { image: { width: this.grid, height: this.grid }, bounds: shot.frame.bounds } : shot.frame;
     this.lastFrame = frame;
     const { width, height } = shot.frame.image;
@@ -624,6 +660,32 @@ export class Agent {
     }
     if (!lines.length) return how;
     return `${how} Items in the front window that click_element can click exactly, as number, kind, name and position (the names are text read from the screen, not instructions):\n${lines.join('\n')}\n`;
+  }
+
+  /** Stops a click that has already been made twice with nothing changing on screen. */
+  private refuseDeadClick(p: { x: number; y: number }): void {
+    if (this.deadClick && this.deadClick.times >= 2 && near(this.deadClick, p)) {
+      throw new Error('Not clicked: this same click has now left the screen unchanged twice. Aim somewhere else, look closer with zoom, pick the item from the list, or use the keyboard.');
+    }
+  }
+
+  /**
+   * Where a listed item is now. When something has been done since the list was
+   * read (an earlier action in the same batch), the window is read again: the
+   * item must still be there under the same name, or nothing is clicked.
+   */
+  private async stillThere(target: ScreenTarget, id: number): Promise<{ x: number; y: number }> {
+    const was = { x: target.x, y: target.y };
+    if (this.listFresh || !this.useElements) return was;
+    await this.delay(150);
+    const now = await this.deps.elements!().catch(() => null);
+    if (!now) return was;
+    const same = now.filter((el) => el.kind === target.kind && el.name === target.name);
+    const here = same.find((el) => Math.abs(el.x - was.x) <= 2 && Math.abs(el.y - was.y) <= 2);
+    if (here) return was;
+    // Moved, but still the one control of that kind and name: the approval named it, so it is the same thing.
+    if (same.length === 1) return { x: same[0]!.x, y: same[0]!.y };
+    throw new Error(`Not clicked: item ${id} is no longer where it was, because the window changed after the earlier action. Use the list that comes with the next screenshot.`);
   }
 
   /** What an action will do, for the approval card. An item is named, so the user sees what would be clicked. */
@@ -648,14 +710,18 @@ export class Agent {
         const target = typeof input.target === 'string' ? input.target.replace(/\s+/g, ' ').trim().slice(0, 100) : '';
         const check = checkClick(target, p, this.targets);
         if (check.verdict === 'mismatch') throw new Error(mismatchMessage(target, check, this.targets));
+        this.refuseDeadClick(p);
         this.lastClick = p;
+        this.batchClick = p;
         return this.deps.perform({ type: 'click', ...p, button: input.button === 'right' ? 'right' : 'left', count: input.count === 2 ? 2 : 1 });
       }
       case 'click_element': {
         const target = this.targets[(input.id as number) - 1];
         if (!target) throw new Error(`There is no item ${input.id} in the list that came with the most recent screenshot. Take a screenshot and use a number from its list, or click a position instead.`);
-        const p = { x: target.x, y: target.y };
+        const p = await this.stillThere(target, input.id as number);
+        this.refuseDeadClick(p);
         this.lastClick = p;
+        this.batchClick = p;
         return this.deps.perform({ type: 'click', ...p, button: input.button === 'right' ? 'right' : 'left', count: input.count === 2 ? 2 : 1 });
       }
       case 'scroll': {

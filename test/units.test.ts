@@ -513,3 +513,31 @@ describe('reading the controls of a window', () => {
     expect(parseElements('')).toEqual([]);
   });
 });
+
+describe('looking closer and noticing change', () => {
+  it('picks a third of the view around the point, kept inside it', async () => {
+    const { zoomRegion } = await import('../src/main/actions/geometry');
+    const view = { x: 100, y: 0, width: 1200, height: 900 };
+    expect(zoomRegion(view, { x: 700, y: 450 })).toEqual({ x: 500, y: 300, width: 400, height: 300 });
+    expect(zoomRegion(view, { x: 100, y: 0 })).toEqual({ x: 100, y: 0, width: 400, height: 300 });
+    expect(zoomRegion(view, { x: 1299, y: 899 })).toEqual({ x: 900, y: 600, width: 400, height: 300 });
+    // A view already smaller than the minimum is shown whole.
+    expect(zoomRegion({ x: 0, y: 0, width: 50, height: 40 }, { x: 10, y: 10 })).toEqual({ x: 0, y: 0, width: 50, height: 40 });
+  });
+  it('treats a caret-sized difference as the same screen and a button-sized one as a change', async () => {
+    const { sameLook, greyCopy } = await import('../src/main/actions/geometry');
+    const a = new Uint8Array(1000).fill(100);
+    const caret = a.slice();
+    caret[5] = 255;
+    caret[6] = 0;
+    const pressed = a.slice();
+    pressed.fill(200, 10, 40);
+    expect(sameLook(a, a.slice())).toBe(true);
+    expect(sameLook(a, caret)).toBe(true);
+    expect(sameLook(a, pressed)).toBe(false);
+    // Nothing to compare, or pictures of different sizes: no verdict.
+    expect(sameLook(undefined, a)).toBeNull();
+    expect(sameLook(a, new Uint8Array(10))).toBeNull();
+    expect(Array.from(greyCopy(new Uint8Array([0, 0, 0, 255, 255, 255, 255, 255])))).toEqual([0, 255]);
+  });
+});

@@ -11,6 +11,8 @@ export interface ToolDef {
   needsCoordinates?: boolean;
   /** Offered only where Hover can read the controls of the front window (Windows). */
   needsElements?: boolean;
+  /** A screen tool that is only useful for acting, so it is offered only when actions are on. */
+  needsActions?: boolean;
 }
 
 const xy = {
@@ -29,6 +31,15 @@ export const TOOLS: ToolDef[] = [
     description:
       "Capture the user's screen as it is right now. Call this after acting to check the result before the next step. With more than one display you get the one the user is working on; pass display to look at another. Clicks always refer to the most recent screenshot.",
     parameters: obj({ display: { type: 'integer', description: 'Optional. Which display to capture when there are several: 1 is the leftmost.' } }, []),
+  },
+  {
+    name: 'zoom',
+    group: 'screen',
+    needsCoordinates: true,
+    needsActions: true,
+    description:
+      'Look closer at a point on the most recent screenshot: you get an enlarged picture of the area around it. Use it before clicking something small or in a crowded area (an icon, a checkbox, a close button, a row in a dense list). The enlarged picture then counts as the most recent screenshot, so take the position for your click from it.',
+    parameters: obj({ ...xy }, ['x', 'y']),
   },
   {
     name: 'click',
@@ -115,7 +126,7 @@ export const TOOLS: ToolDef[] = [
 
 export function availableTools(opts: { screen: boolean; actions: boolean; elements?: boolean }): ToolDef[] {
   return TOOLS.filter((t) => {
-    if (t.group === 'screen') return opts.screen;
+    if (t.group === 'screen') return opts.screen && (!t.needsActions || opts.actions);
     if (!opts.actions) return false;
     if (t.needsElements && !opts.elements) return false;
     return !t.needsCoordinates || opts.screen;
@@ -156,6 +167,8 @@ export function summarize(name: string, input: ToolInput): string {
   switch (name) {
     case 'take_screenshot':
       return typeof input.display === 'number' ? `Look at display ${input.display}` : 'Look at the screen';
+    case 'zoom':
+      return `Look closer at (${input.x}, ${input.y})`;
     case 'click': {
       // The name is the model's own statement of what it is aiming for, not something Hover has confirmed: worded to say so.
       const target = typeof input.target === 'string' && input.target.trim() ? `, aiming for “${clip(input.target.trim(), 40)}”` : '';

@@ -80,6 +80,30 @@ class FakeSession implements ChatSession {
       await say(this.results?.map((r) => (r.isError ? `Failed: ${r.text}` : r.text)).join(' ') ?? '');
       return { stop: 'end', toolCalls: [] };
     }
+    // Looks closer first: finds the target on the whole screen, asks for the enlarged view, and aims on that.
+    if (this.lastUser === 'zoom in and click the green square' && opts.tools.some((t) => t.name === 'zoom')) {
+      const phase = this.phase++;
+      if (phase === 0) {
+        const spot = this.image ? findGreen(this.image) : null;
+        if (!spot) {
+          await say('I cannot see a green square in the screenshot.');
+          return { stop: 'end', toolCalls: [] };
+        }
+        return { stop: 'tools', toolCalls: [{ id: 'z1', name: 'zoom', input: { x: spot.x, y: spot.y } }] };
+      }
+      if (phase === 1) {
+        const close = this.results?.find((r) => r.image)?.image;
+        const spot = close ? findGreen(close) : null;
+        if (!spot) {
+          await say(`I cannot see a green square in the enlarged view. ${this.results?.map((r) => r.text).join(' ') ?? ''}`);
+          return { stop: 'end', toolCalls: [] };
+        }
+        await say(`Green square at (${spot.x}, ${spot.y}) in a ${spot.width}x${spot.height} enlarged view. `);
+        return { stop: 'tools', toolCalls: [{ id: 'z2', name: 'click', input: { x: spot.x, y: spot.y } }] };
+      }
+      await say(this.results?.some((r) => r.isError) ? `Not done: ${this.results.map((r) => r.text).join(' ')}` : 'Clicked it through the enlarged view.');
+      return { stop: 'end', toolCalls: [] };
+    }
     // Finds a target by looking at the screenshot, as a real model must, then clicks it.
     if (this.lastUser === 'click the green square' && opts.tools.some((t) => t.name === 'click')) {
       if (this.phase++ === 0) {

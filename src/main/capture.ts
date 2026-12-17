@@ -1,6 +1,6 @@
 import { type BrowserWindow, desktopCapturer, nativeImage, screen, systemPreferences } from 'electron';
 import { activeWindowRect } from './actions/drivers';
-import { capSize, chooseDisplay, drawRing, fitSize, type ImageLimit, matchSource, orderDisplays, type ScreenFrame, toImagePoint } from './actions/geometry';
+import { capSize, chooseDisplay, drawRing, fitSize, greyCopy, type ImageLimit, LOOK_WIDTH, matchSource, orderDisplays, type Rect, type ScreenFrame, toImagePoint } from './actions/geometry';
 import { type ImageData, UserFacingError } from './providers/types';
 
 export interface Capture {
@@ -10,6 +10,8 @@ export interface Capture {
   display: { index: number; count: number };
   /** True when the requested click marker was drawn on the image. */
   marked: boolean;
+  /** A small grey copy of the whole display, for telling whether the screen changed. Absent for an enlarged part. */
+  look?: Uint8Array;
 }
 
 const delay = (ms: number) => new Promise((r) => setTimeout(r, ms));
@@ -33,6 +35,10 @@ export interface CaptureOptions {
   display?: number;
   /** A desktop point (where the last click landed) to ring on the image, when it is on this display. */
   mark?: { x: number; y: number };
+  /** Show only this part of the display (desktop points), enlarged, taken from the display's full resolution. */
+  region?: Rect;
+  /** Also return a small grey copy of the picture, to compare with the next one. */
+  look?: boolean;
 }
 
 /** The window the user is working in, in desktop points, where the system can tell us. */
@@ -56,8 +62,12 @@ export async function captureScreen(win: BrowserWindow | null, options: CaptureO
   });
   const display = ordered[index];
   if (!display) throw new UserFacingError('Hover could not find a display to capture.');
-  let size = fitSize(Math.round(display.size.width * display.scaleFactor), Math.round(display.size.height * display.scaleFactor));
+  const full = { width: Math.round(display.size.width * display.scaleFactor), height: Math.round(display.size.height * display.scaleFactor) };
+  let size = fitSize(full.width, full.height);
   size = capSize(size, options.limit);
+  // An enlarged part is cut from the display at its full resolution, which holds more detail than the usual picture.
+  const region = options.region ? clip(options.region, display.bounds) : null;
+  if (region) size = full;
   if (options.maxEdge && Math.max(size.width, size.height) > options.maxEdge) {
     const k = options.maxEdge / Math.max(size.width, size.height);
     size = { width: Math.round(size.width * k), height: Math.round(size.height * k) };
@@ -87,30 +97,65 @@ export async function captureScreen(win: BrowserWindow | null, options: CaptureO
   if (found < 0) throw new UserFacingError('Hover could not tell which display it captured. Try again with the pointer on the display you are working on.');
   const thumb = sources[found]!.thumbnail;
   if (thumb.isEmpty()) throw new UserFacingError(screenPermissionHelp());
-  const actual = thumb.getSize();
-  const frame: ScreenFrame = { image: actual, bounds: display.bounds };
-  let picture = thumb;
+  const whole = thumb;
+  let shown = thumb;
+  let bounds: Rect = display.bounds;
+  if (region) {
+    const got = thumb.getSize();
+    const kx = got.width / display.bounds.width;
+    const ky = got.height / display.bounds.height;
+    const cut = {
+      x: Math.round((region.x - display.bounds.x) * kx),
+      y: Math.round((region.y - display.bounds.y) * ky),
+      width: Math.max(1, Math.round(region.width * kx)),
+      height: Math.max(1, Math.round(region.height * ky)),
+    };
+    // Enlarged up to four times, but never beyond what the model takes without resizing it again.
+    const target = capSize(fitSize(cut.width * 4, cut.height * 4), options.limit);
+    shown = thumb.crop(cut).resize({ width: target.width, height: target.height, quality: 'best' });
+    bounds = region;
+    if (shown.isEmpty()) throw new UserFacingError('Hover could not enlarge that part of the screen.');
+  }
+  const actual = shown.getSize();
+  const frame: ScreenFrame = { image: actual, bounds };
+  let picture = shown;
   let marked = false;
   const at = options.mark ? toImagePoint(frame, options.mark.x, options.mark.y) : null;
   if (at) {
     try {
-      const pixels = thumb.toBitmap();
+      const pixels = shown.toBitmap();
       if (pixels.length === actual.width * actual.height * 4) {
         drawRing(pixels, actual.width, actual.height, at.x, at.y);
         picture = nativeImage.createFromBitmap(pixels, { width: actual.width, height: actual.height });
         marked = !picture.isEmpty();
-        if (!marked) picture = thumb;
+        if (!marked) picture = shown;
       }
     } catch {
       /* the plain screenshot is still useful */
+    }
+  }
+  let look: Uint8Array | undefined;
+  if (options.look && !region) {
+    try {
+      look = greyCopy(whole.resize({ width: LOOK_WIDTH, quality: 'good' }).toBitmap());
+    } catch {
+      /* without it the change check is simply skipped */
     }
   }
   return {
     image: { mediaType: 'image/jpeg', base64: picture.toJPEG(options.quality ?? 80).toString('base64') },
     frame,
     marked,
+    look,
     display: { index: index + 1, count: ordered.length },
   };
+}
+
+/** The part of a rectangle that lies inside another, at least one point wide and high. */
+function clip(r: Rect, inside: Rect): Rect {
+  const x = Math.min(Math.max(r.x, inside.x), inside.x + inside.width - 1);
+  const y = Math.min(Math.max(r.y, inside.y), inside.y + inside.height - 1);
+  return { x, y, width: Math.max(1, Math.min(r.width, inside.x + inside.width - x)), height: Math.max(1, Math.min(r.height, inside.y + inside.height - y)) };
 }
 
 function screenPermissionHelp(): string {
