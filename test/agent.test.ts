@@ -12,7 +12,7 @@ function harness(settings: Partial<Settings>, script: Script[], displays = 1, el
   const performed: InputAction[] = [];
   const regions: unknown[] = [];
   const opened: string[] = [];
-  const log = { users: [] as { text: string; image: boolean }[], results: [] as ToolResult[][], tools: [] as string[][], seeds: [] as SeedMessage[][], captures: 0, focusReleased: 0, marks: [] as unknown[], limits: [] as unknown[], systems: [] as string[], undone: 0, fast: [] as unknown[], schemas: [] as string[] };
+  const log = { users: [] as { text: string; image: boolean }[], results: [] as ToolResult[][], tools: [] as string[][], seeds: [] as SeedMessage[][], captures: 0, focusReleased: 0, marks: [] as unknown[], limits: [] as unknown[], systems: [] as string[], undone: 0, fast: [] as unknown[], schemas: [] as string[], models: [] as string[] };
   let stepIndex = 0;
   const makeProvider = (id: Provider['id']): Provider => ({
     id,
@@ -20,7 +20,7 @@ function harness(settings: Partial<Settings>, script: Script[], displays = 1, el
     createSession(model, seed): ChatSession {
       log.seeds.push(seed);
       let last: ToolResult[] | null = null;
-      return {
+      const session: ChatSession = {
         provider: id,
         model,
         addUser: (text, image) => void log.users.push({ text, image: Boolean(image) }),
@@ -34,9 +34,11 @@ function harness(settings: Partial<Settings>, script: Script[], displays = 1, el
           log.systems.push(opts.system);
           log.fast.push(opts.fast);
           log.schemas.push(JSON.stringify(opts.tools));
+          log.models.push(session.model);
           return script[stepIndex++]!(opts, last);
         },
       };
+      return session;
     },
   });
   const current: Settings = { ...DEFAULT_SETTINGS, model: { provider: 'anthropic', id: 'm' }, ...settings };
@@ -655,5 +657,70 @@ describe('planning while the user speaks', () => {
     await h.agent.send('hello');
     expect(calls).toBe(1);
     expect(h.agent.getTranscript().map((i) => ('text' in i ? i.text : ''))).toEqual(['hello', 'ok']);
+  });
+});
+
+describe('quick model', () => {
+  const quick = { model: { provider: 'anthropic' as const, id: 'big' }, quickModel: { provider: 'anthropic' as const, id: 'small' } };
+  const end: Script = () => ({ stop: 'end', toolCalls: [] });
+
+  it('answers on the quick model and offers it hand_over', async () => {
+    const h = harness(quick, [end]);
+    await h.agent.send('hello');
+    expect(h.log.models).toEqual(['small']);
+    expect(h.log.tools[0]).toContain('hand_over');
+    expect(h.log.systems[0]).toContain('quick one of two models');
+  });
+
+  it('gives the rest of the turn to the main model on hand_over, running nothing else from that reply', async () => {
+    const h = harness({ ...quick, screenAccess: true, actionsEnabled: true }, [
+      () => ({ stop: 'tools', toolCalls: [{ id: 'a', name: 'hand_over', input: {} }, { id: 'b', name: 'press_keys', input: { keys: 'enter' } }] }),
+      end,
+      end,
+    ]);
+    await h.agent.send('do something long');
+    expect(h.log.models).toEqual(['small', 'big']);
+    expect(h.log.tools[1]).not.toContain('hand_over');
+    expect(h.log.systems[1]).not.toContain('quick one of two models');
+    expect(h.performed).toEqual([]);
+    expect(h.log.results[0]!.map((r) => Boolean(r.isError))).toEqual([false, true]);
+    expect(h.events.some((e) => e.type === 'item' && e.item.kind === 'tool' && e.item.summary === 'Passed to big')).toBe(true);
+    // The next request starts on the quick model again.
+    await h.agent.send('thanks');
+    expect(h.log.models).toEqual(['small', 'big', 'small']);
+  });
+
+  it('moves to the main model when an action of the quick model fails, but not when the user declines', async () => {
+    const failing = harness({ ...quick, actionsEnabled: true }, [() => ({ stop: 'tools', toolCalls: [{ id: 'a', name: 'press_keys', input: { keys: 'enter' } }] }), end]);
+    failing.afterPerform = () => {
+      throw new Error('no window');
+    };
+    const stop = failing.approve('once');
+    await failing.agent.send('submit the form');
+    stop();
+    expect(failing.log.models).toEqual(['small', 'big']);
+
+    const declined = harness({ ...quick, actionsEnabled: true }, [() => ({ stop: 'tools', toolCalls: [{ id: 'a', name: 'press_keys', input: { keys: 'enter' } }] }), end]);
+    const stop2 = declined.approve('deny');
+    await declined.agent.send('submit the form');
+    stop2();
+    expect(declined.log.models).toEqual(['small', 'small']);
+  });
+
+  it('is ignored when it belongs to another provider or is the main model itself', async () => {
+    const other = harness({ model: { provider: 'anthropic', id: 'big' }, quickModel: { provider: 'openai', id: 'small' } }, [end]);
+    await other.agent.send('hello');
+    expect(other.log.models).toEqual(['big']);
+    expect(other.log.tools[0]).not.toContain('hand_over');
+  });
+
+  it('sends the main model a screenshot of its own size when the two differ', async () => {
+    const h = harness({ model: { provider: 'openai', id: 'gpt-4o' }, quickModel: { provider: 'openai', id: 'gpt-6-luna' }, screenAccess: true, actionsEnabled: true }, [
+      () => ({ stop: 'tools', toolCalls: [{ id: 'a', name: 'hand_over', input: {} }] }),
+      end,
+    ]);
+    await h.agent.send('do something long');
+    expect(h.log.limits).toEqual([undefined, { long: 2048, short: 768 }]);
+    expect(h.log.results[0]![0]!.image).toBeTruthy();
   });
 });

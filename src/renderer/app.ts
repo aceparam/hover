@@ -596,7 +596,10 @@ async function loadModels(provider: ProviderId, force = false): Promise<void> {
 
 async function chooseModel(provider: ProviderId, id: string): Promise<void> {
   menuOpen = false;
-  await setSetting({ model: { provider, id } });
+  // A quick model only works alongside a main model of the same provider.
+  const quick = state.settings.quickModel;
+  const keep = quick && quick.provider === provider && quick.id !== id;
+  await setSetting(keep ? { model: { provider, id } } : { model: { provider, id }, quickModel: null });
 }
 
 function menuList(): HTMLElement {
@@ -652,6 +655,7 @@ function openSettings(): void {
   view = 'settings';
   menuOpen = false;
   render();
+  if (state.settings.model) void loadModels(state.settings.model.provider);
   void api.getPermissions().then((p) => {
     permissions = p;
     if (view === 'settings') render();
@@ -898,6 +902,29 @@ function renderSettings(): HTMLElement {
       h('p', {}, 'For example Alt+Space, CommandOrControl+Shift+Space or Control+`.'),
       hotkeyMsg ? h('div', { class: `msg-line ${hotkeyMsg.ok ? 'ok' : 'err'}` }, hotkeyMsg.text) : null,
     ),
+    s.model
+      ? h(
+          'div',
+          { class: 'card' },
+          h('h3', {}, 'Quick model'),
+          h(
+            'div',
+            { class: 'row' },
+            (() => {
+              const main = s.model;
+              const current = s.quickModel?.provider === main.provider ? s.quickModel.id : '';
+              const select = h('select', { id: 'quick-model', onChange: () => void setSetting({ quickModel: select.value ? { provider: main.provider, id: select.value } : null }) });
+              select.append(h('option', { value: '' }, 'None: one model for everything'));
+              const models = (modelCache.get(main.provider)?.models ?? []).filter((m) => m.id !== main.id);
+              if (current && !models.some((m) => m.id === current)) select.append(h('option', { value: current }, current));
+              for (const m of models) select.append(h('option', { value: m.id }, m.label));
+              select.value = current;
+              return select;
+            })(),
+          ),
+          h('p', {}, `Optional. A smaller, faster ${PROVIDERS[s.model.provider].modelsName} model takes each request first: it answers simple questions and does one or two obvious steps itself, and passes anything longer or harder to ${modelLabel()}. If one of its actions fails, ${modelLabel()} takes over for the rest of that request.`),
+        )
+      : null,
     h(
       'div',
       { class: 'card' },

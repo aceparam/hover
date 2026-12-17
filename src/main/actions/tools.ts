@@ -6,7 +6,7 @@ export interface ToolDef {
   description: string;
   parameters: { type: 'object'; properties: Record<string, Record<string, unknown>>; required: string[]; additionalProperties: false };
   /** 'screen' tools need screen access; 'action' tools need actions enabled and approval. */
-  group: 'screen' | 'action';
+  group: 'screen' | 'action' | 'control';
   /** Tools that take x/y need a screenshot to aim with, so they also need screen access. */
   needsCoordinates?: boolean;
   /** Offered only where Hover can read the controls of the front window (Windows). */
@@ -124,8 +124,17 @@ export const TOOLS: ToolDef[] = [
   },
 ];
 
+/** Offered only to the quick model: passes the request to the user's main model. Hover handles it itself. */
+export const HAND_OVER: ToolDef = {
+  name: 'hand_over',
+  group: 'control',
+  description: 'Pass this request to the stronger, slower model. It continues with everything you have seen so far. Call it alone, before acting, when the request needs more than a quick answer or one or two obvious steps.',
+  parameters: obj({}, []),
+};
+
 export function availableTools(opts: { screen: boolean; actions: boolean; elements?: boolean }): ToolDef[] {
   return TOOLS.filter((t) => {
+    if (t.group === 'control') return false;
     if (t.group === 'screen') return opts.screen && (!t.needsActions || opts.actions);
     if (!opts.actions) return false;
     if (t.needsElements && !opts.elements) return false;

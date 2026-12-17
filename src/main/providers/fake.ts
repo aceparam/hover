@@ -158,6 +158,18 @@ class FakeSession implements ChatSession {
       await say(failed.length ? `Not done: ${failed.join(' ')}` : `Typed it. Saw result screenshot: ${this.results?.some((r) => r.image) ? 'yes' : 'no'}.`);
       return { stop: 'end', toolCalls: [] };
     }
+    // As the quick model of a pair: passes on what it is told is hard, and says who answered.
+    if (this.results?.some((r) => r.name === 'hand_over')) {
+      await say(`Answered by ${this.model} after a hand-over.`);
+      return { stop: 'end', toolCalls: [] };
+    }
+    if (this.lastUser.startsWith('think hard') && opts.tools.some((t) => t.name === 'hand_over')) {
+      return { stop: 'tools', toolCalls: [{ id: 'h1', name: 'hand_over', input: {} }] };
+    }
+    if (this.model === 'fake-quick') {
+      await say(`You said **${this.lastUser}**. Model: fake-quick.`);
+      return { stop: 'end', toolCalls: [] };
+    }
     await say(`You said **${this.lastUser}**. Screenshot attached: ${this.sawImage ? 'yes' : 'no'}. Tools: ${opts.tools.map((t) => t.name).join(', ') || 'none'}.`);
     return { stop: 'end', toolCalls: [] };
   }
@@ -166,7 +178,10 @@ class FakeSession implements ChatSession {
 export class FakeProvider implements Provider {
   readonly id = 'openai' as const;
   async listModels(): Promise<ModelInfo[]> {
-    return [{ provider: 'openai', id: 'fake-1', label: 'Fake model' }];
+    return [
+      { provider: 'openai', id: 'fake-1', label: 'Fake model' },
+      { provider: 'openai', id: 'fake-quick', label: 'Fake quick model' },
+    ];
   }
   createSession(model: string, _seed: SeedMessage[]): ChatSession {
     return new FakeSession(model);

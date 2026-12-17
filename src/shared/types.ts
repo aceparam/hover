@@ -25,6 +25,11 @@ export interface ConnectionStatus {
 
 export interface Settings {
   model: { provider: ProviderId; id: string } | null;
+  /**
+   * A smaller, faster model from the same provider that takes each request first and
+   * passes it to `model` when the work is more than it should handle. Null = one model for everything.
+   */
+  quickModel: { provider: ProviderId; id: string } | null;
   /** Attach a screenshot to each message and let the model look again. Off by default. */
   screenAccess: boolean;
   /** Offer the model tools that control mouse, keyboard and apps. Off by default. */
@@ -53,6 +58,7 @@ export interface Settings {
 
 export const DEFAULT_SETTINGS: Settings = {
   model: null,
+  quickModel: null,
   screenAccess: false,
   actionsEnabled: false,
   hotkey: 'Alt+Space',

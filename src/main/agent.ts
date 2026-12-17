@@ -5,7 +5,7 @@ import { type ImageLimit, imageLimitFor, identicalLook, LOOK_WIDTH, patchSame, t
 import { instantCommand } from './actions/instant';
 import { parseCombo } from './actions/keys';
 import { checkClick, mismatchMessage, type Rect } from './actions/target';
-import { availableTools, summarize, type ToolDef, type ToolInput, validateInput, withGrid } from './actions/tools';
+import { availableTools, HAND_OVER, summarize, type ToolDef, type ToolInput, validateInput, withGrid } from './actions/tools';
 import { type ChatSession, type ImageData, type Provider, type SeedMessage, type StepResult, type ToolCall, type ToolResult, UserFacingError } from './providers/types';
 
 const MAX_STEPS = 40;
@@ -150,6 +150,8 @@ interface Turn {
   session: ChatSession;
   tools: ToolDef[];
   system: string;
+  /** Set while the quick model has the turn: what the main model gets when it takes over. */
+  main?: { model: string; tools: ToolDef[]; system: string };
   screenOn: boolean;
   screenshot: boolean;
   /** Problems to show the user once the turn is real (for example, the screen could not be captured). */
@@ -181,6 +183,21 @@ interface Draft {
   /** The model's first step, or null when it failed or was aborted (and has been undone). */
   result: Promise<StepResult | null>;
 }
+
+/** The quick model's ID, when one is set that can share a conversation with the main model. */
+export function quickFor(settings: Settings): string | null {
+  const quick = settings.quickModel;
+  const main = settings.model;
+  if (!quick || !main || typeof quick.id !== 'string' || !quick.id || quick.provider !== main.provider || quick.id === main.id) return null;
+  return quick.id;
+}
+
+const QUICK_RULE =
+  'You are the quick one of two models. Handle the request yourself when it is a question you can answer well or one or two obvious steps. When it needs several steps, careful reasoning, or pointing at something you cannot place with confidence, call hand_over, alone and before acting: a stronger, slower model then continues with everything you have seen. Do not mention the two models to the user.';
+
+const DECLINED = 'The user declined this action.';
+const CANCELLED = 'Cancelled by the user.';
+const SKIPPED = 'Skipped: an earlier action in this turn did not run, so the ones after it were not attempted. Look at the screen and continue from there.';
 
 /** Requests that differ only in case, punctuation or spacing are the same request. */
 const draftKey = (text: string): string => text.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
@@ -385,7 +402,17 @@ export class Agent {
         if (result.note) this.push({ kind: 'error', id: crypto.randomUUID(), text: result.note });
         if (result.stop !== 'tools') return;
 
-        const results = await this.runTools(result.toolCalls, turn.tools, turn.screenOn, abort.signal);
+        let results: ToolResult[];
+        if (turn.main && result.toolCalls.some((c) => c.name === HAND_OVER.name)) {
+          results = await this.handOver(turn, result.toolCalls, settings);
+        } else {
+          results = await this.runTools(result.toolCalls, turn.tools, turn.screenOn, abort.signal);
+          // An action of the quick model's went wrong (not the user saying no): the main model carries on.
+          const acted = (r: ToolResult): boolean => turn!.tools.find((t) => t.name === r.name)?.group === 'action';
+          if (turn.main && !abort.signal.aborted && results.some((r) => r.isError && acted(r) && ![DECLINED, CANCELLED, SKIPPED].includes(r.text))) {
+            this.toMain(turn, settings);
+          }
+        }
         turn.session.addToolResults(results);
         if (abort.signal.aborted) return;
       }
@@ -402,6 +429,45 @@ export class Agent {
     }
   }
 
+  /** Gives the rest of the turn to the main model. True when it wants screenshots of another size. */
+  private toMain(turn: Turn, settings: Settings): boolean {
+    const main = turn.main;
+    if (!main || !settings.model) return false;
+    turn.main = undefined;
+    turn.session.model = main.model;
+    turn.tools = main.tools;
+    turn.system = main.system;
+    const before = this.imageLimit;
+    this.imageLimit = imageLimitFor(settings.model.provider, main.model);
+    this.push({ kind: 'tool', id: crypto.randomUUID(), name: HAND_OVER.name, summary: `Passed to ${main.model}`, status: 'done' });
+    return JSON.stringify(before) !== JSON.stringify(this.imageLimit);
+  }
+
+  /** The quick model asked for the main model: nothing else from that reply runs. */
+  private async handOver(turn: Turn, calls: ToolCall[], settings: Settings): Promise<ToolResult[]> {
+    const resized = this.toMain(turn, settings);
+    let text = 'Handed over. Continue with the request from here.';
+    let image: ImageData | undefined;
+    if (resized && turn.screenOn) {
+      // The main model must aim on a picture of the size it is sent, so it gets its own.
+      try {
+        const shot = await this.look(this.pinnedDisplay, undefined);
+        image = shot.image;
+        text += ` A new screenshot is attached. ${this.seen(shot)}`;
+      } catch {
+        text += ' Call take_screenshot before pointing at anything.';
+      }
+    }
+    let answered = false;
+    return calls.map((c) => {
+      if (c.name === HAND_OVER.name && !answered) {
+        answered = true;
+        return { id: c.id, name: c.name, text, image };
+      }
+      return { id: c.id, name: c.name, text: 'Not run: the request was handed over first.', isError: true };
+    });
+  }
+
   /**
    * Everything a turn needs before the model's first step: the session, the
    * screenshot, the user's message added to the conversation. Shows nothing
@@ -410,20 +476,27 @@ export class Agent {
   private async begin(trimmed: string, settings: Settings): Promise<Turn> {
     if (!settings.model) throw new UserFacingError('Choose a model first: connect a provider in Settings, then pick a model.');
     const provider = this.deps.getProvider(settings.model.provider);
+    const quick = quickFor(settings);
+    const modelId = quick ?? settings.model.id;
     const before = this.session;
     const epoch = this.epoch;
     let undoSession: () => void;
     if (!this.session || this.session.provider !== provider.id) {
-      this.session = provider.createSession(settings.model.id, this.seed());
+      this.session = provider.createSession(modelId, this.seed());
       undoSession = () => void (this.session = before);
     } else {
-      this.session.model = settings.model.id;
-      undoSession = this.session.checkpoint();
+      const model = this.session.model;
+      const restore = this.session.checkpoint();
+      this.session.model = modelId;
+      undoSession = () => {
+        restore();
+        session.model = model;
+      };
     }
     const session = this.session;
     // Gemini models are trained to point on a 0-1000 grid; the others point in pixels.
     this.grid = settings.model.provider === 'google' ? 1000 : 0;
-    this.imageLimit = imageLimitFor(settings.model.provider, settings.model.id);
+    this.imageLimit = imageLimitFor(settings.model.provider, modelId);
     this.useElements = settings.screenAccess && settings.actionsEnabled && this.deps.platform === 'win32' && Boolean(this.deps.elements);
 
     let screenshot: ImageData | undefined;
@@ -452,10 +525,12 @@ export class Agent {
 
     const toolOpts = { screen: screenOn, actions: settings.actionsEnabled, grid: this.grid, elements: screenOn && this.useElements };
     const tools = this.grid ? withGrid(availableTools(toolOpts), this.grid) : availableTools(toolOpts);
+    const system = systemPrompt(this.deps.platform, toolOpts);
     return {
       session,
-      tools,
-      system: systemPrompt(this.deps.platform, toolOpts),
+      tools: quick ? [...tools, HAND_OVER] : tools,
+      system: quick ? `${system}\n\n${QUICK_RULE}` : system,
+      main: quick ? { model: settings.model.id, tools, system } : undefined,
       screenOn,
       screenshot: Boolean(screenshot),
       notices,
@@ -547,7 +622,6 @@ export class Agent {
         fail(halted);
         continue;
       }
-      const SKIPPED = 'Skipped: an earlier action in this turn did not run, so the ones after it were not attempted. Look at the screen and continue from there.';
       // Only tools that were offered this turn can run, whatever name the model sends.
       const tool = offered.find((t) => t.name === call.name);
       if (!tool) {
@@ -572,7 +646,7 @@ export class Agent {
         const decision = await new Promise<ApprovalDecision>((resolve) => this.approvals.set(itemId, resolve));
         if (decision === 'deny' || signal.aborted) {
           this.setTool(itemId, 'denied');
-          fail(signal.aborted ? 'Cancelled by the user.' : 'The user declined this action.');
+          fail(signal.aborted ? CANCELLED : DECLINED);
           continue;
         }
         if (decision === 'chat') this.allowAllThisChat = true;

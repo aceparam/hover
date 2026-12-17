@@ -392,6 +392,18 @@ $p = 0; [void][W.F]::GetWindowThreadProcessId([W.F]::GetForegroundWindow(), [ref
   await page.uncheck('#diagnostics');
   step('the diagnostics log is opt-in and records events, not messages');
 
+  // A quick model takes the request first and passes harder work to the main model.
+  await page.selectOption('#quick-model', 'fake-quick');
+  await page.keyboard.press('Escape');
+  await send('what is this');
+  await lastAssistant().filter({ hasText: 'Model: fake-quick.' }).waitFor();
+  await send('think hard about this');
+  await page.locator('.tool', { hasText: 'Passed to fake-1' }).waitFor();
+  await lastAssistant().filter({ hasText: 'Answered by fake-1 after a hand-over.' }).waitFor();
+  await page.click('#settings-btn');
+  await page.selectOption('#quick-model', '');
+  step('a quick model answers a simple request itself and passes a harder one to the main model');
+
   await page.keyboard.press('Escape');
   await page.click('[aria-label="New chat"]');
   await page.waitForSelector('.empty');
