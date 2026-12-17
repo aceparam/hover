@@ -75,7 +75,18 @@ jobs:
           path: e2e-shots
           if-no-files-found: ignore
           retention-days: 3
+      # Real Windows display scaling, as on a typical laptop, rather than a browser flag:
+      # the whole system (capture, window positions, mouse input) then works in scaled units.
+      - name: Set the display to 1920x1080 at 150% scaling
+        shell: pwsh
+        run: |
+          Set-DisplayResolution -Width 1920 -Height 1080 -Force
+          Add-Type @"
+          using System; using System.Runtime.InteropServices;
+          public static class Dpi { [DllImport("user32.dll")] public static extern bool SystemParametersInfo(uint action, int value, IntPtr param, uint flags); }
+          "@
+          # 0x009F sets the scaling in steps above the display's recommended value: 2 steps is 150% where 100% is recommended.
+          [Dpi]::SystemParametersInfo(0x009F, 2, [IntPtr]::Zero, 1)
+          Start-Sleep -Seconds 3
       - name: End-to-end again at 150% display scaling
         run: npm run e2e
-        env:
-          HOVER_E2E_SCALE: 1.5

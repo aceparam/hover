@@ -86,6 +86,7 @@ page.on('pageerror', (e) => console.error('[app]', e.message));
   };
   const lastAssistant = () => page.locator('.msg.assistant').last();
 
+  console.log(`displays: ${JSON.stringify(await app.evaluate(({ screen }) => screen.getAllDisplays().map((d) => `${d.size.width}x${d.size.height} at ${d.scaleFactor * 100}%`)))}`);
   await page.waitForSelector('.empty');
   assert.equal(await page.locator('#model-btn').innerText(), 'Choose a model');
   await shot('1-empty');
