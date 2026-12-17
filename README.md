@@ -101,7 +101,7 @@ Open Settings (the gear) and connect at least one provider. Each provider is con
 
 API keys are billed per use by the provider, separately from any chat subscription.
 
-**About Sign in with ChatGPT.** Hover uses the flow OpenAI documents for [open-source clients](https://developers.openai.com/siwc/token-sharing-open-source/sign-in): the first sign-in registers this install and OpenAI issues it a client ID, with no secret embedded in the app. OpenAI [says](https://developers.openai.com/siwc/quickstart) plan usage is available to "all open-source partners and selected private clients". This repository is currently private, and whether OpenAI accepts registrations from an app that is not yet public is not documented, so the first real sign-in may be refused. If it is, the options are to make the project open source or to [request a client ID](https://developers.openai.com/siwc/request-client-id) from OpenAI. The API-key route works either way.
+**About Sign in with ChatGPT.** Hover uses the flow OpenAI documents for [open-source clients](https://developers.openai.com/siwc/token-sharing-open-source/sign-in): the first sign-in registers this install and OpenAI issues it a client ID, with no secret embedded in the app. OpenAI [says](https://developers.openai.com/siwc/quickstart) plan usage is available to "all open-source partners and selected private clients". If a sign-in is refused, the fallback is to [request a client ID](https://developers.openai.com/siwc/request-client-id) from OpenAI. The API-key route works either way.
 
 ## Privacy and safety
 
