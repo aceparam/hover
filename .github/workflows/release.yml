@@ -1,11 +1,17 @@
-# Builds the installers for all three systems when a version tag (v1.2.3) is
-# pushed, and attaches them to a DRAFT release. Nothing is public until a
-# maintainer reviews the draft on the Releases page and presses Publish.
+# Builds the installers for all three systems and attaches them to a DRAFT
+# release. Nothing is public until a maintainer reviews the draft on the
+# Releases page and presses Publish.
+#
+# Two ways to start it:
+#   - push a version tag (v1.2.3) that matches the version in package.json
+#   - Actions > Release > Run workflow on main: the release is named after the
+#     version in package.json, and publishing the draft creates the tag.
 name: Release
 
 on:
   push:
     tags: ['v*']
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -24,6 +30,7 @@ jobs:
           node-version: 22
           cache: npm
       - name: The tag must match the version in package.json
+        if: github.ref_type == 'tag'
         shell: bash
         run: test "v$(node -p "require('./package.json').version")" = "$GITHUB_REF_NAME"
       - run: npm ci
@@ -55,6 +62,12 @@ jobs:
     permissions:
       contents: write
     steps:
+      - uses: actions/checkout@v5
+        with:
+          sparse-checkout: package.json
+          persist-credentials: false
+      - name: Version
+        run: echo "TAG=v$(jq -r .version package.json)" >> "$GITHUB_ENV"
       - uses: actions/download-artifact@v4
         with:
           path: files
@@ -62,6 +75,6 @@ jobs:
       - name: Checksums
         run: cd files && sha256sum * > SHA256SUMS.txt && cat SHA256SUMS.txt
       - name: Create the draft release
-        run: gh release create "$GITHUB_REF_NAME" files/* --repo "$GITHUB_REPOSITORY" --draft --generate-notes --title "Hover ${GITHUB_REF_NAME#v}"
+        run: gh release create "$TAG" files/* --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --draft --generate-notes --title "Hover ${TAG#v}"
         env:
           GH_TOKEN: ${{ github.token }}
