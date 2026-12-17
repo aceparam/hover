@@ -6,7 +6,7 @@ import { availableTools } from '../src/main/actions/tools';
 import { AnthropicProvider } from '../src/main/providers/anthropic';
 import { GoogleProvider, rankGeminiModels } from '../src/main/providers/google';
 import { OpenAIProvider } from '../src/main/providers/openai';
-import type { ChatSession, ImageData, StepResult } from '../src/main/providers/types';
+import type { ChatSession, ImageData, StepResult, ToolCall } from '../src/main/providers/types';
 import { mockServer, sse, type MockServer } from './helpers';
 
 const image: ImageData = { mediaType: 'image/jpeg', base64: '/9j/AAAA' };
@@ -17,10 +17,11 @@ afterEach(async () => {
   server = undefined;
 });
 
-async function run(session: ChatSession): Promise<{ text: string; result: StepResult }> {
+async function run(session: ChatSession): Promise<{ text: string; result: StepResult; reported: ToolCall[] }> {
   let text = '';
-  const result = await session.step({ system: 'SYS', tools, signal: new AbortController().signal, onText: (d) => (text += d) });
-  return { text, result };
+  const reported: ToolCall[] = [];
+  const result = await session.step({ system: 'SYS', tools, signal: new AbortController().signal, onText: (d) => (text += d), onToolCall: (c) => reported.push(c) });
+  return { text, result, reported };
 }
 
 describe('Anthropic', () => {
@@ -53,6 +54,8 @@ describe('Anthropic', () => {
     const first = await run(session);
     expect(first.text).toBe('Looking.');
     expect(first.result).toEqual({ stop: 'tools', toolCalls: [{ id: 'toolu_1', name: 'click', input: { x: 3, y: 4 } }] });
+    // Each call is also passed on as soon as it has been written, with the same id.
+    expect(first.reported).toEqual(first.result.toolCalls);
 
     const req1 = server.requests[0]!;
     expect(req1.url).toContain('/v1/messages');
@@ -103,6 +106,24 @@ describe('Anthropic', () => {
     expect(server.requests[0]!.headers['anthropic-beta']).toBeUndefined();
   });
 
+  it('does not ask again after a stream breaks once a tool call has been passed on, since it may have run', async () => {
+    const whole = message([{ type: 'tool_use', id: 'toolu_1', name: 'click', input: { x: 3, y: 4 } }, { type: 'text', text: 'more' }], 'tool_use');
+    server = await mockServer(() => ({ sse: whole.slice(0, 5) }));
+    const session = new AnthropicProvider('sk-ant-test', server.url).createSession('claude-opus-5-5', []);
+    session.addUser('click it');
+    const reported: ToolCall[] = [];
+    await expect(session.step({ system: 'SYS', tools, signal: new AbortController().signal, onText: () => undefined, onToolCall: (c) => reported.push(c) })).rejects.toThrow();
+    expect(reported).toEqual([{ id: 'toolu_1', name: 'click', input: { x: 3, y: 4 } }]);
+    expect(server.requests).toHaveLength(1);
+
+    // With nothing passed on, a broken stream is simply asked for again.
+    const before = server.requests.length;
+    const fresh = new AnthropicProvider('sk-ant-test', server.url).createSession('claude-opus-5-5', []);
+    fresh.addUser('click it');
+    await expect(fresh.step({ system: 'SYS', tools, signal: new AbortController().signal, onText: () => undefined })).rejects.toThrow();
+    expect(server.requests.length - before).toBe(3);
+  });
+
   it('turns a bad key into a helpful message', async () => {
     server = await mockServer(() => ({ status: 401, json: { type: 'error', error: { type: 'authentication_error', message: 'invalid x-api-key' } } }));
     await expect(new AnthropicProvider('bad', server.url).listModels()).rejects.toThrow(/rejected the API key/);
@@ -150,6 +171,8 @@ describe('OpenAI', () => {
 
     const first = await run(session);
     expect(first.result).toEqual({ stop: 'tools', toolCalls: [{ id: 'call_1', name: 'type_text', input: { text: 'hi' } }] });
+    // Each call is also passed on as soon as it has been written, with the same id.
+    expect(first.reported).toEqual(first.result.toolCalls);
     const req1 = server.requests[0]!;
     expect(req1.url).toBe('/responses');
     expect(req1.headers.authorization).toBe('Bearer tok-1');
@@ -243,6 +266,8 @@ describe('Gemini', () => {
     expect(first.text).toBe('On it. ');
     expect(first.result.stop).toBe('tools');
     expect(first.result.toolCalls).toMatchObject([{ name: 'open_url', input: { url: 'https://example.com' } }]);
+    // Each call is also passed on as soon as it has been written, with the same id.
+    expect(first.reported).toEqual(first.result.toolCalls);
 
     const req1 = server.requests[0]!;
     expect(req1.url).toContain('models/gemini-x:streamGenerateContent');

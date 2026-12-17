@@ -93,6 +93,7 @@ class AnthropicSession implements ChatSession {
     const useFallback = FALLBACK_MODELS.test(this.model);
 
     let message: Beta.BetaMessage;
+    let reported = false;
     for (let attempt = 0; ; attempt++) {
       const stream = this.client.beta.messages.stream(
         {
@@ -107,13 +108,19 @@ class AnthropicSession implements ChatSession {
         { signal: opts.signal },
       );
       stream.on('text', (delta) => opts.onText(delta));
+      stream.on('contentBlock', (block) => {
+        if (block.type !== 'tool_use' || !opts.onToolCall) return;
+        reported = true;
+        opts.onToolCall({ id: block.id, name: block.name, input: structuredClone(block.input) });
+      });
       try {
         message = await stream.finalMessage();
         break;
       } catch (err) {
         // A dropped connection or an unparseable streamed tool input is not an
         // APIError; re-issue the turn a couple of times. API errors are final.
-        if (err instanceof Anthropic.APIError || opts.signal.aborted || attempt >= 2) throw friendly(err);
+        // Nor once a tool call has been passed on: it may already have run, and a second reply would repeat it.
+        if (err instanceof Anthropic.APIError || opts.signal.aborted || attempt >= 2 || reported) throw friendly(err);
       }
     }
 

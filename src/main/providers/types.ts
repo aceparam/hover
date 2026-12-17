@@ -26,6 +26,12 @@ export interface StepOptions {
   tools: ToolDef[];
   signal: AbortSignal;
   onText: (delta: string) => void;
+  /**
+   * Called with each tool call as soon as the model has finished writing it, in order, while the
+   * reply is still coming. Optional to call; every call must also be in the step's result, with the same id.
+   * Once one has been reported the step must not start the reply again.
+   */
+  onToolCall?: (call: ToolCall) => void;
   /** Ask the model to spend as little time reasoning as it allows. */
   fast?: boolean;
 }

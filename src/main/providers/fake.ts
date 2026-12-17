@@ -147,13 +147,16 @@ class FakeSession implements ChatSession {
       }
       const failed = this.results?.filter((r) => r.isError).map((r) => r.text) ?? [];
       if (this.phase === 2 && failed.length === 0) {
-        return {
-          stop: 'tools',
-          toolCalls: [
-            { id: 'c2', name: 'type_text', input: { text: typeMatch[1] } },
-            { id: 'c3', name: 'press_keys', input: { keys: 'enter' } },
-          ],
-        };
+        // As a real model does: each call is passed on when it has been written, while the reply goes on.
+        const toolCalls = [
+          { id: 'c2', name: 'type_text', input: { text: typeMatch[1] } },
+          { id: 'c3', name: 'press_keys', input: { keys: 'enter' } },
+        ];
+        for (const call of toolCalls) {
+          opts.onToolCall?.(call);
+          await new Promise((r) => setTimeout(r, 150));
+        }
+        return { stop: 'tools', toolCalls };
       }
       await say(failed.length ? `Not done: ${failed.join(' ')}` : `Typed it. Saw result screenshot: ${this.results?.some((r) => r.image) ? 'yes' : 'no'}.`);
       return { stop: 'end', toolCalls: [] };

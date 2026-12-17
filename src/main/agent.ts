@@ -199,6 +199,19 @@ const DECLINED = 'The user declined this action.';
 const CANCELLED = 'Cancelled by the user.';
 const SKIPPED = 'Skipped: an earlier action in this turn did not run, so the ones after it were not attempted. Look at the screen and continue from there.';
 
+/** What has happened so far while the calls of one reply run. */
+interface Batch {
+  results: ToolResult[];
+  /** Set when a step did not run: the steps after it were planned on the assumption that it had. */
+  halted: string;
+  acted: boolean;
+  focusReleased: boolean;
+  screenshotInBatch: boolean;
+  actions: number;
+  /** The result given to the quick model's hand_over call, when it made one. */
+  handOver: ToolResult | null;
+}
+
 /** Requests that differ only in case, punctuation or spacing are the same request. */
 const draftKey = (text: string): string => text.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
 
@@ -208,6 +221,8 @@ export class Agent {
   private abort: AbortController | null = null;
   private approvals = new Map<string, (d: ApprovalDecision) => void>();
   private allowAllThisChat = false;
+  /** A note for the model about actions that ran in a reply it never got to finish. */
+  private carry = '';
   private lastFrame: ScreenFrame | null = null;
   /** The display the model asked to look at, kept for the rest of the turn. */
   private pinnedDisplay: number | undefined;
@@ -305,6 +320,7 @@ export class Agent {
     this.epoch++;
     this.transcript = [];
     this.session = null;
+    this.carry = '';
     this.allowAllThisChat = false;
     this.lastFrame = null;
     this.targets = [];
@@ -385,33 +401,67 @@ export class Agent {
           assistant.text += delta;
           this.deps.emit({ type: 'text-delta', id: assistant.id, delta });
         };
+        // Each action starts once the model has finished writing it and begun on the next,
+        // instead of waiting for the whole reply. The last one waits for the reply to end well.
+        const batch = this.newBatch();
+        const started = new Set<string>();
+        const summaries: string[] = [];
+        let held: ToolCall | null = null;
+        let chain: Promise<void> = Promise.resolve();
+        const start = (call: ToolCall): void => {
+          const offered = turn!.tools;
+          started.add(call.id);
+          chain = chain.then(() => this.runCall(batch, call, offered, abort.signal)).catch(() => undefined);
+        };
+        const onToolCall = (call: ToolCall): void => {
+          if (held) start(held);
+          held = call;
+        };
+        const live = (t: Turn): Promise<StepResult> => t.session.step({ system: t.system, tools: t.tools, fast: settings.fast, signal: abort.signal, onText, onToolCall });
+        // Actions of a reply that then failed or was cut off have still happened: the model is told next time.
+        const interrupted = async (): Promise<void> => {
+          await chain;
+          const done = batch.results.filter((r) => !r.isError && turn!.tools.find((t) => t.name === r.name)?.group === 'action').length;
+          if (!done || abort.signal.aborted) return;
+          this.carry = `[Hover: your previous reply was cut off before it finished, but ${done === 1 ? 'one action' : `${done} actions`} from it had already run. Look at the screen before continuing.]\n\n`;
+          this.push({ kind: 'error', id: crypto.randomUUID(), text: `The reply was cut off after ${done === 1 ? 'one action' : `${done} actions`} from it had already run.` });
+        };
         let result: StepResult | null = null;
-        if (step === 0 && first && draft) {
-          // Show what the draft has produced so far, then follow it live.
-          draft.sink.attach(onText);
-          result = await first;
-          if (abort.signal.aborted) return;
-          // The draft failed part-way: its changes are already undone, so ask again from the start.
-          if (!result) {
-            turn = await this.begin(trimmed, settings);
-            result = await turn.session.step({ system: turn.system, tools: turn.tools, fast: settings.fast, signal: abort.signal, onText });
+        try {
+          if (step === 0 && first && draft) {
+            // Show what the draft has produced so far, then follow it live.
+            draft.sink.attach(onText);
+            result = await first;
+            if (abort.signal.aborted) return;
+            // The draft failed part-way: its changes are already undone, so ask again from the start.
+            if (!result) {
+              turn = await this.begin(trimmed, settings);
+              result = await live(turn);
+            }
+          } else {
+            result = await live(turn);
           }
-        } else {
-          result = await turn.session.step({ system: turn.system, tools: turn.tools, fast: settings.fast, signal: abort.signal, onText });
+        } catch (err) {
+          await interrupted();
+          throw err;
         }
+        this.carry = '';
         if (result.note) this.push({ kind: 'error', id: crypto.randomUUID(), text: result.note });
-        if (result.stop !== 'tools') return;
+        if (result.stop !== 'tools') {
+          await interrupted();
+          return;
+        }
 
-        let results: ToolResult[];
-        if (turn.main && result.toolCalls.some((c) => c.name === HAND_OVER.name)) {
-          results = await this.handOver(turn, result.toolCalls, settings);
-        } else {
-          results = await this.runTools(result.toolCalls, turn.tools, turn.screenOn, abort.signal);
-          // An action of the quick model's went wrong (not the user saying no): the main model carries on.
+        for (const call of result.toolCalls) if (!started.has(call.id)) start(call);
+        await chain;
+        await this.finishBatch(batch, turn.screenOn, abort.signal);
+        const byId = new Map(batch.results.map((r) => [r.id, r]));
+        const results = result.toolCalls.map((c) => byId.get(c.id) ?? { id: c.id, name: c.name, text: 'Not run.', isError: true });
+        if (turn.main && !abort.signal.aborted) {
+          // The quick model asked for the main model, or one of its actions went wrong (not the user saying no).
           const acted = (r: ToolResult): boolean => turn!.tools.find((t) => t.name === r.name)?.group === 'action';
-          if (turn.main && !abort.signal.aborted && results.some((r) => r.isError && acted(r) && ![DECLINED, CANCELLED, SKIPPED].includes(r.text))) {
-            this.toMain(turn, settings);
-          }
+          if (batch.handOver) await this.handOver(turn, batch.handOver, settings);
+          else if (results.some((r) => r.isError && acted(r) && !r.text.startsWith('Not run') && ![DECLINED, CANCELLED, SKIPPED].includes(r.text))) this.toMain(turn, settings);
         }
         turn.session.addToolResults(results);
         if (abort.signal.aborted) return;
@@ -443,29 +493,16 @@ export class Agent {
     return JSON.stringify(before) !== JSON.stringify(this.imageLimit);
   }
 
-  /** The quick model asked for the main model: nothing else from that reply runs. */
-  private async handOver(turn: Turn, calls: ToolCall[], settings: Settings): Promise<ToolResult[]> {
-    const resized = this.toMain(turn, settings);
-    let text = 'Handed over. Continue with the request from here.';
-    let image: ImageData | undefined;
-    if (resized && turn.screenOn) {
-      // The main model must aim on a picture of the size it is sent, so it gets its own.
-      try {
-        const shot = await this.look(this.pinnedDisplay, undefined);
-        image = shot.image;
-        text += ` A new screenshot is attached. ${this.seen(shot)}`;
-      } catch {
-        text += ' Call take_screenshot before pointing at anything.';
-      }
+  /** The quick model asked for the main model, which may need a screenshot of its own size. */
+  private async handOver(turn: Turn, result: ToolResult, settings: Settings): Promise<void> {
+    if (!this.toMain(turn, settings) || !turn.screenOn) return;
+    try {
+      const shot = await this.look(this.pinnedDisplay, undefined);
+      result.image = shot.image;
+      result.text += ` A new screenshot is attached. ${this.seen(shot)}`;
+    } catch {
+      result.text += ' Call take_screenshot before pointing at anything.';
     }
-    let answered = false;
-    return calls.map((c) => {
-      if (c.name === HAND_OVER.name && !answered) {
-        answered = true;
-        return { id: c.id, name: c.name, text, image };
-      }
-      return { id: c.id, name: c.name, text: 'Not run: the request was handed over first.', isError: true };
-    });
   }
 
   /**
@@ -521,7 +558,7 @@ export class Agent {
         notices.push(err instanceof UserFacingError ? err.message : 'Hover could not capture the screen; continuing without it.');
       }
     }
-    session.addUser(trimmed + displayNote, screenshot);
+    session.addUser(this.carry + trimmed + displayNote, screenshot);
 
     const toolOpts = { screen: screenOn, actions: settings.actionsEnabled, grid: this.grid, elements: screenOn && this.useElements };
     const tools = this.grid ? withGrid(availableTools(toolOpts), this.grid) : availableTools(toolOpts);
@@ -599,41 +636,54 @@ export class Agent {
 
   /** Runs one batch of tool calls. Always returns exactly one result per call. */
   private async runTools(calls: ToolCall[], offered: ToolDef[], screenOn: boolean, signal: AbortSignal): Promise<ToolResult[]> {
-    const results: ToolResult[] = [];
-    this.batchClick = undefined;
-    const actions = calls.filter((c) => offered.find((t) => t.name === c.name)?.group === 'action').length;
-    if (actions > MAX_BATCH) {
-      const text = `No actions ran. Send at most ${MAX_BATCH} actions in one turn, then look at the screen before continuing.`;
-      return calls.map((c) => ({ id: c.id, name: c.name, text, isError: true }));
-    }
-    // Set when a step did not run: the steps after it were planned on the assumption that it had.
-    let halted = '';
-    let acted = false;
-    let focusReleased = false;
-    let screenshotInBatch = false;
+    const batch = this.newBatch();
+    for (const call of calls) await this.runCall(batch, call, offered, signal);
+    await this.finishBatch(batch, screenOn, signal);
+    return batch.results;
+  }
 
-    for (const call of calls) {
+  private newBatch(): Batch {
+    this.batchClick = undefined;
+    return { results: [], halted: '', acted: false, focusReleased: false, screenshotInBatch: false, actions: 0, handOver: null };
+  }
+
+  /** Runs one call of a reply, after the ones before it. Adds exactly one result to the batch. */
+  private async runCall(batch: Batch, call: ToolCall, offered: ToolDef[], signal: AbortSignal): Promise<void> {
+    const results = batch.results;
+    {
       const fail = (text: string): void => void results.push({ id: call.id, name: call.name, text, isError: true });
       if (signal.aborted) {
         fail('Cancelled by the user.');
-        continue;
+        return;
       }
-      if (halted) {
-        fail(halted);
-        continue;
+      if (batch.halted) {
+        fail(batch.halted);
+        return;
       }
       // Only tools that were offered this turn can run, whatever name the model sends.
       const tool = offered.find((t) => t.name === call.name);
       if (!tool) {
         fail(`The tool "${call.name}" is not available.`);
-        halted = SKIPPED;
-        continue;
+        batch.halted = SKIPPED;
+        return;
+      }
+      if (tool.name === HAND_OVER.name) {
+        // The quick model asks for the main model: nothing after this in the reply runs.
+        batch.handOver = { id: call.id, name: call.name, text: 'Handed over. Continue with the request from here.' };
+        results.push(batch.handOver);
+        batch.halted = 'Not run: the request was handed over first.';
+        return;
+      }
+      if (tool.group === 'action' && ++batch.actions > MAX_BATCH) {
+        batch.halted = `Not run: at most ${MAX_BATCH} actions in one turn. Look at the screen, then continue.`;
+        fail(batch.halted);
+        return;
       }
       const invalid = validateInput(tool, call.input);
       if (invalid) {
         fail(`Invalid input: ${invalid}.`);
-        if (tool.group === 'action') halted = SKIPPED;
-        continue;
+        if (tool.group === 'action') batch.halted = SKIPPED;
+        return;
       }
       const input = call.input as ToolInput;
       const itemId = crypto.randomUUID();
@@ -647,7 +697,7 @@ export class Agent {
         if (decision === 'deny' || signal.aborted) {
           this.setTool(itemId, 'denied');
           fail(signal.aborted ? CANCELLED : DECLINED);
-          continue;
+          return;
         }
         if (decision === 'chat') this.allowAllThisChat = true;
         this.setTool(itemId, 'running');
@@ -655,13 +705,13 @@ export class Agent {
         this.expectedCursor = undefined;
       } else if (tool.group === 'action' && tool.name !== 'wait' && this.pointerMoved()) {
         // Working without asking each time, and the pointer is not where Hover left it: the user has taken over.
-        halted = 'Stopped: the user moved the pointer while you were working, so they have taken over. Nothing further was done.';
+        batch.halted = 'Stopped: the user moved the pointer while you were working, so they have taken over. Nothing further was done.';
         this.setTool(itemId, 'error', 'Stopped: the pointer was moved');
-        fail(halted);
+        fail(batch.halted);
         this.expectedCursor = undefined;
         this.push({ kind: 'error', id: crypto.randomUUID(), text: 'Paused: the pointer was moved while Hover was working, so it stopped. Send a message to carry on.' });
         this.abort?.abort();
-        continue;
+        return;
       }
 
       try {
@@ -669,7 +719,7 @@ export class Agent {
           const region = zoomRegion(this.lastFrame?.bounds ?? { x: 0, y: 0, width: 0, height: 0 }, this.point(input));
           const shot = await this.look(this.lastDisplay, this.lastClick, region);
           const how = this.seen(shot);
-          screenshotInBatch = true;
+          batch.screenshotInBatch = true;
           results.push({ id: call.id, name: call.name, text: `Enlarged view of the area around that point. It is now the most recent screenshot: take positions from it. ${how}${this.ringNote(shot)}`, image: shot.image });
         } else if (tool.name === 'take_screenshot') {
           const wanted = typeof input.display === 'number' ? input.display : this.pinnedDisplay;
@@ -684,7 +734,7 @@ export class Agent {
           // The same picture again tells the model nothing new and costs time: say so instead of sending it.
           const unchanged = !shot.marked && shot.display?.index === priorDisplay && identicalLook(prior, shot.look);
           const how = this.seen(shot);
-          screenshotInBatch = true;
+          batch.screenshotInBatch = true;
           const ring = this.ringNote(shot);
           results.push(
             unchanged
@@ -692,15 +742,15 @@ export class Agent {
               : { id: call.id, name: call.name, text: `Screenshot of ${describeDisplay(shot.display)} now. ${how}${ring}`, image: shot.image },
           );
         } else {
-          if (tool.name !== 'wait' && !focusReleased) {
+          if (tool.name !== 'wait' && !batch.focusReleased) {
             await this.deps.releaseFocus();
-            focusReleased = true;
+            batch.focusReleased = true;
           }
           // Where the input went, when the system can tell us. A window title is outside text: kept short and labelled.
           const target = ((await this.runAction(tool.name, input)) || '').replace(/\s+/g, ' ').trim().slice(0, 80);
-          acted = acted || tool.name !== 'wait';
+          batch.acted = batch.acted || tool.name !== 'wait';
           if (tool.name !== 'wait') this.listFresh = false;
-          screenshotInBatch = false;
+          batch.screenshotInBatch = false;
           const pointer = tool.name === 'click' || tool.name === 'click_element' || tool.name === 'scroll';
           const note = !target
             ? 'Done.'
@@ -710,7 +760,7 @@ export class Agent {
           results.push({ id: call.id, name: call.name, text: note });
           if (target) {
             this.setTool(itemId, 'done', `${pointer ? 'In' : 'Sent to'}: ${target}`);
-            continue;
+            return;
           }
         }
         this.setTool(itemId, 'done');
@@ -719,16 +769,20 @@ export class Agent {
         this.setTool(itemId, 'error', message.split('\n')[0]!.slice(0, 300));
         if (err instanceof Refused) {
           results.push({ id: call.id, name: call.name, text: message, isError: true, image: err.image });
-          screenshotInBatch = true;
+          batch.screenshotInBatch = true;
         } else {
           fail(message);
         }
-        if (tool.group === 'action') halted = SKIPPED;
+        if (tool.group === 'action') batch.halted = SKIPPED;
       }
     }
+  }
 
+  /** After the last call of a reply: shows the model what its actions did. */
+  private async finishBatch(batch: Batch, screenOn: boolean, signal: AbortSignal): Promise<void> {
+    const results = batch.results;
     // Show the model what its actions did, so it can verify without spending a turn asking.
-    if (acted && screenOn && !screenshotInBatch && !signal.aborted) {
+    if (batch.acted && screenOn && !batch.screenshotInBatch && !signal.aborted) {
       const last = [...results].reverse().find((r) => !r.isError);
       if (last) {
         try {
@@ -758,7 +812,6 @@ export class Agent {
         }
       }
     }
-    return results;
   }
 
   /** Explains the click marker when one was drawn, and forgets the click so it is shown only once. */

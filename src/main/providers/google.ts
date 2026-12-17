@@ -122,8 +122,13 @@ class GeminiSession implements ChatSession {
     for (const h of holders.slice(0, imagesToDrop(holders.length))) h.list.splice(h.list.indexOf(h.part), 1);
   }
 
+  private toCall(part: Part): ToolCall {
+    return { id: part.functionCall?.id ?? `call_${++this.callSeq}`, name: part.functionCall?.name ?? '', input: part.functionCall?.args ?? {} };
+  }
+
   async step(opts: StepOptions): Promise<StepResult> {
     this.trimImages();
+    const ids = new Map<Part, string>();
     const parts: Part[] = [];
     let finishReason: string | undefined;
     let blockReason: string | undefined;
@@ -159,6 +164,11 @@ class GeminiSession implements ChatSession {
           // Keep every part as received: thought signatures must be replayed unchanged.
           parts.push(part);
           if (part.text && !part.thought) opts.onText(part.text);
+          if (part.functionCall) {
+            const call = this.toCall(part);
+            ids.set(part, call.id);
+            opts.onToolCall?.(call);
+          }
         }
       }
     } catch (err) {
@@ -177,10 +187,10 @@ class GeminiSession implements ChatSession {
 
     const toolCalls: ToolCall[] = [];
     for (const part of parts) {
-      if (!part.functionCall) continue;
-      const id = part.functionCall.id ?? `call_${++this.callSeq}`;
+      const id = ids.get(part);
+      if (!part.functionCall || !id) continue;
       this.pending.set(id, { name: part.functionCall.name ?? '', id: part.functionCall.id });
-      toolCalls.push({ id, name: part.functionCall.name ?? '', input: part.functionCall.args ?? {} });
+      toolCalls.push({ ...this.toCall(part), id });
     }
     return toolCalls.length ? { toolCalls, stop: 'tools' } : { toolCalls: [], stop: 'end' };
   }

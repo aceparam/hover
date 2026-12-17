@@ -487,8 +487,9 @@ describe('system prompt', () => {
     const stop2 = many.approve('chat');
     await many.agent.send('go');
     stop2();
-    expect(many.performed).toEqual([]);
-    expect(many.log.results[0]!.every((r) => r.isError && /at most 8 actions/.test(r.text))).toBe(true);
+    expect(many.performed).toHaveLength(8);
+    expect(many.log.results[0]!.map((r) => Boolean(r.isError))).toEqual([...Array.from({ length: 8 }, () => false), true]);
+    expect(many.log.results[0]![8]!.text).toMatch(/at most 8 actions/);
   });
 
   it('does not attach a screenshot that shows nothing new', async () => {
@@ -722,5 +723,89 @@ describe('quick model', () => {
     await h.agent.send('do something long');
     expect(h.log.limits).toEqual([undefined, { long: 2048, short: 768 }]);
     expect(h.log.results[0]![0]!.image).toBeTruthy();
+  });
+});
+
+describe('actions run while the reply is still coming', () => {
+  const key = (id: string, keys: string) => ({ id, name: 'press_keys', input: { keys } });
+  const end: Script = () => ({ stop: 'end', toolCalls: [] });
+
+  it('starts an action when the model moves on to the next one, and holds the last until the reply ends', async () => {
+    const seen: number[] = [];
+    const h = harness({ actionsEnabled: true, fast: false }, [
+      async (opts) => {
+        opts.onToolCall!(key('a', 'tab'));
+        await new Promise((r) => setTimeout(r, 20));
+        seen.push(h.performed.length); // only one call written so far: it may still be cut off
+        opts.onToolCall!(key('b', 'enter'));
+        await new Promise((r) => setTimeout(r, 20));
+        seen.push(h.performed.length); // the first ran while the reply was still coming
+        return { stop: 'tools', toolCalls: [key('a', 'tab'), key('b', 'enter')] };
+      },
+      end,
+    ]);
+    const stop = h.approve('chat');
+    await h.agent.send('go');
+    stop();
+    expect(seen).toEqual([0, 1]);
+    expect(h.performed).toHaveLength(2);
+    expect(h.log.results[0]!.map((r) => r.id)).toEqual(['a', 'b']);
+    expect(h.log.results[0]!.every((r) => !r.isError)).toBe(true);
+  });
+
+  it('never runs the last call of a reply that was cut off, and tells the model next time what did run', async () => {
+    const h = harness({ actionsEnabled: true, fast: false }, [
+      async (opts) => {
+        opts.onToolCall!(key('a', 'tab'));
+        opts.onToolCall!(key('b', 'enter'));
+        await new Promise((r) => setTimeout(r, 20));
+        return { stop: 'stopped', toolCalls: [], note: 'The reply hit the length limit and was cut off.' };
+      },
+      end,
+    ]);
+    const stop = h.approve('chat');
+    await h.agent.send('go');
+    expect(h.performed).toHaveLength(1);
+    expect(h.events.some((e) => e.type === 'item' && e.item.kind === 'error' && /one action from it had already run/.test(e.item.text))).toBe(true);
+    await h.agent.send('carry on');
+    stop();
+    expect(h.log.users[1]!.text).toMatch(/^\[Hover: your previous reply was cut off before it finished, but one action/);
+    await h.agent.send('again');
+    expect(h.log.users[2]!.text).toBe('again');
+  });
+
+  it('reports what ran when the connection fails part-way', async () => {
+    const h = harness({ actionsEnabled: true, fast: false }, [
+      async (opts) => {
+        opts.onToolCall!(key('a', 'tab'));
+        opts.onToolCall!(key('b', 'enter'));
+        throw new Error('socket closed');
+      },
+    ]);
+    const stop = h.approve('chat');
+    await h.agent.send('go');
+    stop();
+    expect(h.performed).toHaveLength(1);
+    const errors = h.events.flatMap((e) => (e.type === 'item' && e.item.kind === 'error' ? [e.item.text] : []));
+    expect(errors.some((t) => /one action from it had already run/.test(t))).toBe(true);
+    expect(errors.some((t) => /socket closed/.test(t))).toBe(true);
+    expect(h.agent.busy).toBe(false);
+  });
+
+  it('still asks before each streamed action', async () => {
+    const h = harness({ actionsEnabled: true, fast: false }, [
+      async (opts) => {
+        opts.onToolCall!(key('a', 'tab'));
+        opts.onToolCall!(key('b', 'enter'));
+        await new Promise((r) => setTimeout(r, 20));
+        return { stop: 'tools', toolCalls: [key('a', 'tab'), key('b', 'enter')] };
+      },
+      end,
+    ]);
+    const stop = h.approve('deny');
+    await h.agent.send('go');
+    stop();
+    expect(h.performed).toEqual([]);
+    expect(h.log.results[0]!.map((r) => r.text)).toEqual(['The user declined this action.', 'The user declined this action.']);
   });
 });

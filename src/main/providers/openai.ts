@@ -1,7 +1,7 @@
 import OpenAI from 'openai';
 import type { ModelInfo } from '../../shared/types';
 import type { ToolDef } from '../actions/tools';
-import { type ChatSession, type ImageData, type Provider, type SeedMessage, type StepOptions, type StepResult, type ToolResult, UserFacingError, imagesToDrop, OLD_SCREENSHOT } from './types';
+import { type ChatSession, type ImageData, type Provider, type SeedMessage, type StepOptions, type StepResult, type ToolCall, type ToolResult, UserFacingError, imagesToDrop, OLD_SCREENSHOT } from './types';
 
 import Responses = OpenAI.Responses;
 
@@ -127,6 +127,7 @@ class OpenAISession implements ChatSession {
               break;
             case 'response.output_item.done':
               items.set(event.output_index, event.item);
+              if (event.item.type === 'function_call') opts.onToolCall?.(toCall(event.item));
               break;
             case 'response.completed':
             case 'response.incomplete':
@@ -177,17 +178,19 @@ class OpenAISession implements ChatSession {
     if (calls.length === 0) return { toolCalls: [], stop: 'end' };
     return {
       stop: 'tools',
-      toolCalls: calls.map((c) => {
-        let input: unknown;
-        try {
-          input = JSON.parse(c.arguments || '{}');
-        } catch {
-          input = undefined;
-        }
-        return { id: c.call_id, name: c.name, input };
-      }),
+      toolCalls: calls.map(toCall),
     };
   }
+}
+
+function toCall(c: Responses.ResponseFunctionToolCall): ToolCall {
+  let input: unknown;
+  try {
+    input = JSON.parse(c.arguments || '{}');
+  } catch {
+    input = undefined;
+  }
+  return { id: c.call_id, name: c.name, input };
 }
 
 const NOT_CHAT = /embedding|whisper|tts|dall-e|image|audio|realtime|moderation|transcribe|search|instruct|babbage|davinci|sora|codex-mini-latest/;
