@@ -1,0 +1,32 @@
+# Hover
+
+Floating desktop AI assistant (Electron + TypeScript). It can capture the screen and control mouse and keyboard, so correctness and safety of that path matter more than anything else here.
+
+## Commands
+
+- `npm test` — unit tests (Vitest)
+- `npm run typecheck`
+- `npm run e2e` — launches the real app with a scripted stand-in model (needs Playwright; on Linux an X11 display, `xdotool`, `xterm`)
+- `npm start` — build and run
+
+## Layout
+
+- `src/main` — main process: `agent.ts` (turn loop, approvals, drafts), `actions/` (tools, input drivers per OS, geometry), `providers/` (Anthropic, OpenAI, Google, test double), `capture.ts`, `live.ts`, `store.ts`
+- `src/preload` — the only bridge to the renderer (`window.hover`)
+- `src/renderer` — sandboxed UI, voice and speech workers
+- `scripts/` — build, model download, end-to-end test
+- `.github/workflows` — CI, on-demand packaging, tag-driven draft releases
+
+## Rules that must hold
+
+1. Screen and Act are off by default; nothing is captured or done until the user turns them on.
+2. Every action goes through the approval step unless the user chose "Allow all in this chat".
+3. No telemetry and no Hover-run server. Network traffic goes only to the model provider the user chose (and Hugging Face at build time for pinned models).
+4. Model output is untrusted: only offered tools run, inputs are schema-checked, typed text reaches the OS as data, links must be http(s).
+5. The renderer stays sandboxed with the strict CSP; new renderer capabilities go through a narrow, validated preload/IPC call.
+6. Credentials are never logged, committed or put in fixtures.
+7. Say plainly what was and was not verified; do not claim real-model or real-hardware testing that did not happen.
+
+## Reviewing pull requests
+
+Use the `review-pr` skill (`/review-pr <number>`). It reads the diff without running the contributor's code and hands it to the `pr-reviewer` agent.

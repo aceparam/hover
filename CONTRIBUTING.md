@@ -38,6 +38,10 @@ The layout of the source is described in the [README](README.md#layout).
 - Anything that touches clicking, typing or focus should be checked with `npm run e2e` on the system it affects.
 - Say plainly what you could not test (a system you do not have, a provider you have no account for).
 
+## How pull requests are reviewed
+
+Maintainers review with the help of an AI reviewer defined in this repository (`.claude/agents/pr-reviewer.md`, run through the `review-pr` skill). It reads the diff without running your code and checks the safety rules below, supply-chain changes (dependencies, workflows, model downloads), correctness and tests. A maintainer makes the decision; the reviewer only reports. You can read its checklist to see what will be looked at.
+
 ## Things that will not be merged
 
 Hover can see a screen and control a computer, so some lines are fixed:
