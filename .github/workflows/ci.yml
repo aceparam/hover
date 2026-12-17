@@ -67,10 +67,13 @@ jobs:
           HOVER_E2E_SHOTS: e2e-shots
       - uses: actions/upload-artifact@v4
         if: always()
+        # Screenshots are a debugging aid: a full artifact quota must not fail the build.
+        continue-on-error: true
         with:
           name: windows-e2e-screenshots
           path: e2e-shots
           if-no-files-found: ignore
+          retention-days: 3
       - name: End-to-end again at 150% display scaling
         run: npm run e2e
         env:
