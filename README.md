@@ -1,11 +1,57 @@
 # Hover
 
-A floating AI assistant for your desktop. Hover sits over whatever app you are using, can see your screen when you allow it, and can act in your apps when you allow that too. It works with Claude, GPT and Gemini models through your own account.
+**A Sky-style AI assistant for Windows, macOS and Linux that works with the model you already pay for.**
+
+Hover floats over whatever app you are using. It can see your screen when you allow it, act in your apps when you allow that too, and you can simply talk to it. It is inspired by OpenAI's Sky for Mac and by the speed ideas behind Skydive, built independently, for every desktop and for any Claude, GPT or Gemini model.
+
+> Hover is an independent project. It is not made by, affiliated with or endorsed by OpenAI. "Sky" and "Skydive" are named here only to say what Hover is an alternative to.
+
+## Why Hover
+
+| If you want | Hover gives you |
+| --- | --- |
+| A Sky-like assistant on **Windows or Linux**, not only on a Mac | One app for Windows, macOS and Linux |
+| To use **your own model and account** | Claude, GPT and Gemini: sign in with ChatGPT, or use an API key for any of the three. Switch model mid-chat |
+| To **talk instead of type** | Always-listening voice with speech recognised on your computer; replies spoken in a natural on-device voice |
+| An assistant that **watches the screen continuously** | Live mode with Gemini: it hears you and sees your screen in real time and answers by voice |
+| It to **do the work**, not explain it | Clicks, types, scrolls, presses shortcuts and opens apps and links, on any monitor |
+| To **stay in control** | Screen and Act are off until you switch them on; every action asks first |
+| To **know where your data goes** | No Hover server. Screenshots go only to the model provider you chose; microphone audio stays on your computer outside Live mode |
+
+## Built for speed
+
+The slow part of a desktop assistant is waiting: for you to finish speaking, for speech to become text, for the model to think. Hover cuts each wait, using ideas popularised by Skydive and by the [open-skydive](https://github.com/Valen-Team/open-skydive) project:
+
+- **Your words appear as you say them.** A fast on-device recogniser re-reads the sentence several times a second (English).
+- **The model starts before you have finished.** At your first pause Hover sends the request as a silent draft. If you were done, the answer is already on its way; if you carry on, the draft is dropped. A draft can never click or type.
+- **Simple commands skip the model.** "Scroll down", "undo", "go back", "new tab" and similar run the moment you approve them.
+- **Brief thinking by default.** Gemini and GPT models are asked to reason briefly on each step; turn **Fast replies** off for harder tasks.
+- **Several steps per turn.** The model is told to batch predictable steps and gets one screenshot of the result, instead of one round trip per click.
+- **Speaking interrupts.** Talk while Hover is working or speaking and it stops and listens.
+
+In automated tests the draft reaches the model roughly half a second before the finished request would have. Speed with real models on a real desk has not been benchmarked yet; see [Status](#status) for exactly what is and is not verified.
+
+## Built to hit the right spot
+
+- After every click, the model is shown a ring where the click actually landed, so it can see a miss and correct it.
+- Gemini models point on the 0-1000 grid they are trained on; Claude and GPT point in screenshot pixels, and every screenshot states its exact size.
+- Before typing, Hover brings the app you were using to the front, checks it took the keyboard, and tells the model which window received the keys.
+- Works across several monitors and at high-DPI scaling.
+
+## Features at a glance
 
 - **Floats over any app.** A small always-on-top panel, summoned with `Alt+Space` (configurable) from anywhere, including over full-screen apps on macOS.
 - **Sees the screen only when you say so.** Turn on **Screen** and each message carries a screenshot of the display you are working on. Off by default.
 - **Acts in your apps, with your approval.** Turn on **Act** and the model can click, type, press shortcuts, scroll, and open apps and links. Each action shows an approval card first. Off by default.
 - **Any model, your account.** Pick any model your account can use from Anthropic, OpenAI or Google. The model list is fetched live, and you can type any model ID.
+- **Voice in, voice out.** **Listen** keeps the microphone open; an optional "Hover" wake word ignores everything else. Replies are read aloud.
+- **Live mode.** Gemini hears you and watches your screen continuously.
+
+## Is this Skydive?
+
+No. Skydive is OpenAI's work on making its own assistant respond in real time. Hover is a separate app that chases the same feeling, an assistant quick enough to talk to while you work, with three differences: it runs on Windows and Linux as well as macOS, it lets you bring any Claude, GPT or Gemini model, and you can read exactly what it does with your screen and microphone in this repository. It does not use OpenAI's Sky or Skydive code or models, and it will not be as fast as a system whose model and app were built together.
+
+If Hover is useful to you, a star helps other people find it, and issues with the app name, model and what went wrong help most of all.
 
 ## Status
 
@@ -15,11 +61,11 @@ Hover is an early build (0.1.0).
 | --- | --- |
 | Linux (X11), Windows | Tested end to end in CI: the real app is launched and driven, including screen capture and clicking and typing into another program. On Windows this ran on a GitHub Windows Server runner at 100% display scaling, not on a desktop PC. The same run is repeated with the app forced to 150% scaling (200% on Linux) to exercise high-DPI coordinate handling; a real high-DPI panel and real multi-monitor setups (including displays with different scaling) are covered by unit tests only. |
 | macOS | Implemented but **not yet run on real hardware**. Its mouse and keyboard driver is covered by unit tests of the commands it builds, not by execution. Expect to fix things on first run. |
-| Model providers | Each adapter is tested against a local mock of its API (request format, streaming, tool calls). **None has been run against the live service yet**, because no accounts were available during development. |
-| Sign in with ChatGPT | Implemented from OpenAI's published protocol and tested against a local stand-in for their auth server. Not yet tried against OpenAI. See the note under [Connecting a model](#connecting-a-model). |
+| Model providers | Each adapter is tested against a local mock of its API (request format, streaming, tool calls). Gemini and ChatGPT sign-in have been used by the owner on a Windows PC, which surfaced and fixed several errors; there is **no systematic testing against the live services**, and Anthropic has not been exercised with a funded account. |
+| Sign in with ChatGPT | Implemented from OpenAI's published protocol and tested against a local stand-in for their auth server. Tried against OpenAI by the owner; not systematically tested. See the note under [Connecting a model](#connecting-a-model). |
 | Voice (always listening) | Tested end to end in CI on Linux and Windows with a recorded sentence played in as the microphone: it is heard, turned into text on-device and sent. **Not yet tried with a real microphone**, so accuracy in a real room, with accents or background noise, is unverified. |
 | Live mode (Gemini) | Built from Google's Live API documentation and tested end to end in CI against a local stand-in for that service: real microphone audio and real screen frames are streamed, replies are shown and played, tool calls run with approval. **Not yet run against Google's real service**, so the model choice, how well it points at things on screen, and session length are unverified. |
-| Installers | Unsigned. They build for all three systems in the Package workflow, but none has been installed and opened yet. |
+| Installers | Unsigned. They build for all three systems in the Package workflow. The Windows installer has been installed and used on a Windows PC; the macOS and Linux packages have not been installed yet. |
 
 ## Run it
 
