@@ -42,6 +42,7 @@ jobs:
       - name: The packaged app starts
         shell: bash
         run: |
+          npm install --no-save playwright
           if [ "$RUNNER_OS" = Linux ]; then
             sudo apt-get update -q && sudo apt-get install -y -q xvfb
             xvfb-run -a node scripts/smoke.mjs
