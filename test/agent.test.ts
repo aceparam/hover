@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { DEFAULT_SETTINGS, type ChatEvent, type Settings } from '../src/shared/types';
 import type { InputAction } from '../src/main/actions/drivers';
 import { Agent, type ScreenTarget, systemPrompt } from '../src/main/agent';
+import { TOOLS } from '../src/main/actions/tools';
 import type { ChatSession, Provider, SeedMessage, StepOptions, StepResult, ToolResult } from '../src/main/providers/types';
 
 type Script = (opts: StepOptions, results: ToolResult[] | null) => StepResult | Promise<StepResult>;
@@ -277,6 +278,61 @@ describe('system prompt', () => {
     expect(asked[2]).toBe('Double-click the button “OK”');
     expect(h.performed[1]).toEqual({ type: 'click', x: 1000, y: 500, button: 'left', count: 2 });
     expect(h.performed).toHaveLength(2);
+  });
+
+  it('stops a position click that would land on a different listed control, and points to the right item', async () => {
+    // A 2000x1000 display shown as a 1000x500 screenshot: the keys sit at desktop x 300-400 and 420-520.
+    const keys: ScreenTarget[] = [
+      { kind: 'button', name: 'Seven', x: 350, y: 225, bounds: { x: 300, y: 200, width: 100, height: 50 } },
+      { kind: 'button', name: 'Eight', x: 470, y: 225, bounds: { x: 420, y: 200, width: 100, height: 50 } },
+    ];
+    const h = harness(
+      { screenAccess: true, actionsEnabled: true },
+      [
+        // Aimed at Seven while meaning Eight: stopped.
+        call({ name: 'click', input: { x: 175, y: 112, target: 'Eight' } }),
+        // Aimed at Eight, named with different wording: clicked.
+        call({ name: 'click', input: { x: 235, y: 112, target: '  eight ' } }),
+        // No target, or empty space with a target: clicked as before.
+        call({ name: 'click', input: { x: 175, y: 112 } }, { name: 'click', input: { x: 900, y: 400, target: 'Eight' } }),
+        end('done'),
+      ],
+      1,
+      { platform: 'win32', list: () => keys },
+    );
+    const stop = h.approve('once');
+    await h.agent.send('press 8');
+    stop();
+    const stopped = h.log.results[0]![0]!;
+    expect(stopped.isError).toBe(true);
+    expect(stopped.text).toBe(
+      'Not clicked: that position is on the button "Seven" (item 1), not "Eight". Matching item in the list: item 2, the button "Eight". If that is what you meant, click it with click_element. Nothing was clicked.',
+    );
+    // Nothing was clicked, so no screenshot follows to show a click that did not happen.
+    expect(stopped.image).toBeUndefined();
+    expect(h.performed).toEqual([
+      { type: 'click', x: 471, y: 225, button: 'left', count: 1 },
+      { type: 'click', x: 351, y: 225, button: 'left', count: 1 },
+      { type: 'click', x: 1801, y: 801, button: 'left', count: 1 },
+    ]);
+    const asked = h.events.filter((e) => e.type === 'approval-request').map((e) => (e.type === 'approval-request' ? e.summary : ''));
+    expect(asked[0]).toBe('Click “Eight” at (175, 112)');
+    expect(h.log.systems[0]).toMatch(/pass target with the name of what you mean to click/);
+    expect(h.log.schemas[0]).toContain('"target"');
+  });
+
+  it('does not check a live-mode click against a list from an earlier screenshot', async () => {
+    const keys: ScreenTarget[] = [{ kind: 'button', name: 'Seven', x: 350, y: 225, bounds: { x: 300, y: 200, width: 100, height: 50 } }];
+    const h = harness({ screenAccess: true, actionsEnabled: true }, [end('ok')], 1, { platform: 'win32', list: () => keys });
+    await h.agent.send('look');
+    // Live mode then shows its own frames on a 0-1000 grid; the old list no longer describes the screen.
+    h.agent.setFrame({ image: { width: 1000, height: 1000 }, bounds: { x: 0, y: 0, width: 2000, height: 1000 } });
+    const click = TOOLS.find((t) => t.name === 'click')!;
+    const stop = h.approve('once');
+    const results = await h.agent.runLiveTools([{ id: 'l1', name: 'click', input: { x: 175, y: 225, target: 'Eight' } }], [click], new AbortController().signal);
+    stop();
+    expect(results[0]!.isError).toBeFalsy();
+    expect(h.performed).toEqual([{ type: 'click', x: 351, y: 226, button: 'left', count: 1 }]);
   });
 
   it('offers click_element only where the controls can be read', async () => {

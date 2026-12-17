@@ -272,7 +272,8 @@ async function screenTargets(): Promise<ScreenTarget[] | null> {
   if (!found) return null;
   return found.map((el) => {
     const middle = screen.screenToDipPoint({ x: Math.round(el.x + el.width / 2), y: Math.round(el.y + el.height / 2) });
-    return { kind: el.kind, name: el.name, x: Math.round(middle.x), y: Math.round(middle.y) };
+    const bounds = screen.screenToDipRect(null, { x: el.x, y: el.y, width: el.width, height: el.height });
+    return { kind: el.kind, name: el.name, x: Math.round(middle.x), y: Math.round(middle.y), bounds };
   });
 }
 
