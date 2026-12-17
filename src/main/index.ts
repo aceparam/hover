@@ -1,5 +1,5 @@
 import path from 'node:path';
-import { app, BrowserWindow, globalShortcut, ipcMain, Menu, nativeImage, safeStorage, screen, shell, systemPreferences, Tray } from 'electron';
+import { app, BrowserWindow, globalShortcut, ipcMain, Menu, nativeImage, net, safeStorage, screen, shell, systemPreferences, Tray } from 'electron';
 import { PROVIDERS, type ApprovalDecision, type AppState, type PermissionStatus, type ProviderId, type Settings } from '../shared/types';
 import { inputControlStatus, perform, releaseKeyboard, shutDown, warmUp, type InputAction } from './actions/drivers';
 import { Agent } from './agent';
@@ -150,7 +150,8 @@ async function lookForUpdate(): Promise<void> {
     if (latest) setUpdate(await checkForUpdate(app.getVersion(), async () => ({ ok: true, json: async () => ({ tag_name: latest }) })));
     return;
   }
-  setUpdate(await checkForUpdate(app.getVersion()));
+  // Electron's own fetch, so the request follows the system's proxy settings like a browser would.
+  setUpdate(await checkForUpdate(app.getVersion(), (url, init) => net.fetch(url, init)));
 }
 
 function applySettings(patch: Partial<Settings>): void {
