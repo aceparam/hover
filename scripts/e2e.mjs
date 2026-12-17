@@ -358,8 +358,8 @@ $p = 0; [void][W.F]::GetWindowThreadProcessId([W.F]::GetForegroundWindow(), [ref
   await waitFor(async () => Math.abs((await geometry()).win.height - bar.win.height) <= 2, 'the window to shrink again');
   await page.click('#expand-btn');
   await page.waitForSelector('#app:not(.bar)');
-  // Within a pixel or two: at fractional display scaling Windows rounds window sizes.
-  await waitFor(async () => Math.abs((await geometry()).win.width - panel.win.width) <= 2, 'the full panel to come back').catch(async (err) => {
+  // Within a few pixels: at fractional display scaling Windows rounds window sizes (444 and 441 have both been seen for 440).
+  await waitFor(async () => Math.abs((await geometry()).win.width - panel.win.width) <= 6, 'the full panel to come back').catch(async (err) => {
     throw new Error(`${err.message}: panel was ${JSON.stringify(panel.win)}, bar ${JSON.stringify(bar.win)}, now ${JSON.stringify((await geometry()).win)}, work area ${JSON.stringify(panel.area)}`);
   });
   assert.equal(await page.locator('.msg.user').count(), 1, 'the conversation is still there in the full window');
