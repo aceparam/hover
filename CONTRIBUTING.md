@@ -53,7 +53,7 @@ Maintainers review with the help of an AI reviewer defined in this repository (`
 Hover can see a screen and control a computer, so some lines are fixed:
 
 - Screen and Act stay off until the user switches them on, and actions keep their approval step.
-- No telemetry, analytics or Hover-run server. Data goes only to the model provider the user chose.
+- No telemetry, analytics or Hover-run server. The user's data goes only to the model provider they chose. The one other request is the daily update check (`src/main/update.ts`), which asks GitHub for the latest release number, sends nothing about the user, and can be switched off.
 - No credentials in the repository, in logs or in test fixtures.
 - Model output is never trusted: tool inputs stay validated, and text typed into apps is always passed as data.
 
