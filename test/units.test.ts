@@ -541,3 +541,26 @@ describe('looking closer and noticing change', () => {
     expect(Array.from(greyCopy(new Uint8Array([0, 0, 0, 255, 255, 255, 255, 255])))).toEqual([0, 255]);
   });
 });
+
+describe('comparing the area around a click target', () => {
+  it('tolerates a caret, notices a moved target, and ignores changes elsewhere', async () => {
+    const { patchSame, identicalLook } = await import('../src/main/actions/geometry');
+    const a = new Uint8Array(320 * 180).fill(80);
+    const caret = a.slice();
+    for (let y = 88; y < 93; y++) caret[y * 320 + 160] = 255;
+    const moved = a.slice();
+    for (let y = 85; y < 95; y++) moved.fill(220, y * 320 + 150, y * 320 + 170);
+    const elsewhere = a.slice();
+    elsewhere.fill(220, 0, 320 * 20);
+    expect(patchSame(a, caret, 0.5, 0.5)).toBe(true);
+    expect(patchSame(a, moved, 0.5, 0.5)).toBe(false);
+    expect(patchSame(a, elsewhere, 0.5, 0.5)).toBe(true);
+    // At a corner the patch is simply smaller.
+    expect(patchSame(a, elsewhere, 0, 0)).toBe(false);
+    expect(patchSame(undefined, a, 0.5, 0.5)).toBeNull();
+    expect(patchSame(a, new Uint8Array(100), 0.5, 0.5)).toBeNull();
+    expect(identicalLook(a, a.slice())).toBe(true);
+    expect(identicalLook(a, caret)).toBe(false);
+    expect(identicalLook(undefined, a)).toBe(false);
+  });
+});

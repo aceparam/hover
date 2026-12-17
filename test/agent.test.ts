@@ -7,7 +7,7 @@ import type { ChatSession, Provider, SeedMessage, StepOptions, StepResult, ToolR
 
 type Script = (opts: StepOptions, results: ToolResult[] | null) => StepResult | Promise<StepResult>;
 
-function harness(settings: Partial<Settings>, script: Script[], displays = 1, elements?: { platform: NodeJS.Platform; list: () => ScreenTarget[] | null }, looks?: () => Uint8Array) {
+function harness(settings: Partial<Settings>, script: Script[], displays = 1, elements?: { platform: NodeJS.Platform; list: () => ScreenTarget[] | null }, looks?: () => Uint8Array, cursor?: () => { x: number; y: number }) {
   const events: ChatEvent[] = [];
   const performed: InputAction[] = [];
   const regions: unknown[] = [];
@@ -54,7 +54,11 @@ function harness(settings: Partial<Settings>, script: Script[], displays = 1, el
       const index = display !== undefined && display >= 1 && display <= displays ? display : Math.min(2, displays);
       return { image: { mediaType: 'image/jpeg', base64: 'AA' }, frame: { image: { width: 1000, height: 500 }, bounds: { x: (index - 1) * 2000, y: 0, width: 2000, height: 1000 } }, display: { index, count: displays }, marked: Boolean(mark), look: looks?.() };
     },
-    perform: async (a) => void performed.push(a),
+    perform: async (a) => {
+      performed.push(a);
+      out.afterPerform?.(a);
+    },
+    ...(cursor ? { cursor } : {}),
     openUrl: async (u) => void opened.push(u),
     releaseFocus: async () => void log.focusReleased++,
     platform: elements?.platform ?? 'darwin',
@@ -72,7 +76,8 @@ function harness(settings: Partial<Settings>, script: Script[], displays = 1, el
     return () => clearInterval(timer);
   };
   const handled = new Set<string>();
-  return { agent, events, performed, opened, log, current, approve, regions };
+  const out = { agent, events, performed, opened, log, current, approve, regions, afterPerform: undefined as ((a: InputAction) => void) | undefined };
+  return out;
 }
 
 const end = (text: string): Script => (opts) => (opts.onText(text), { stop: 'end', toolCalls: [] });
@@ -155,7 +160,13 @@ describe('agent', () => {
   it('refuses tools that were not offered, invalid input and unsafe targets', async () => {
     const h = harness({ actionsEnabled: true }, [
       // Screen is off, so click was never offered; the model asks for it anyway.
-      call({ name: 'click', input: { x: 1, y: 1 } }, { name: 'type_text', input: { text: 42 } }, { name: 'open_url', input: { url: 'file:///etc/passwd' } }, { name: 'open_app', input: { name: '../../bin/sh' } }),
+      // Each in its own reply: once one step of a reply does not run, the steps after it are skipped (see below).
+      call({ name: 'click', input: { x: 1, y: 1 } }),
+      call({ name: 'type_text', input: { text: 42 } }),
+      call({ name: 'open_url', input: { url: 'file:///etc/passwd' } }),
+      call({ name: 'open_app', input: { name: '../../bin/sh' } }),
+      // A step that fails takes the rest of its reply with it: they were planned as if it had worked.
+      call({ name: 'open_url', input: { url: 'file:///etc/passwd' } }, { name: 'type_text', input: { text: 'typed into the wrong place' } }),
       end('hm'),
     ]);
     const stop = h.approve('once');
@@ -163,9 +174,11 @@ describe('agent', () => {
     stop();
     expect(h.performed).toEqual([]);
     expect(h.opened).toEqual([]);
-    expect(h.log.results[0]!.map((r) => r.isError)).toEqual([true, true, true, true]);
+    expect(h.log.results.map((r) => r[0]!.isError)).toEqual([true, true, true, true, true]);
     expect(h.log.results[0]![0]!.text).toMatch(/not available/);
-    expect(h.log.results[0]![2]!.text).toMatch(/http/);
+    expect(h.log.results[2]![0]!.text).toMatch(/http/);
+    expect(h.log.results[4]![1]!.isError).toBe(true);
+    expect(h.log.results[4]![1]!.text).toMatch(/^Skipped: an earlier action/);
   });
 
   it('returns a result for every call when stopped mid-batch', async () => {
@@ -257,7 +270,7 @@ describe('system prompt', () => {
       { kind: 'link', name: 'Elsewhere', x: 5000, y: 100 },
       { kind: 'text box', name: '', x: 900, y: 300 },
     ];
-    const h = harness({ screenAccess: true, actionsEnabled: true }, [call({ name: 'click_element', input: { id: 2 } }), call({ name: 'click_element', input: { id: 2 } }, { name: 'click_element', input: { id: 1, count: 2 } }), end('done')], 1, {
+    const h = harness({ screenAccess: true, actionsEnabled: true }, [call({ name: 'click_element', input: { id: 2 } }), call({ name: 'click_element', input: { id: 2 } }), call({ name: 'click_element', input: { id: 1, count: 2 } }), end('done')], 1, {
       platform: 'win32',
       // After the first click the window has changed: the list that comes with the next screenshot replaces the old one.
       list: () => (reads++ === 0 ? first : [{ kind: 'button', name: 'OK', x: 1000, y: 500 }]),
@@ -279,6 +292,7 @@ describe('system prompt', () => {
     expect(h.log.results[1]![0]!.isError).toBe(true);
     expect(h.log.results[1]![0]!.text).toMatch(/no item 2/);
     expect(asked[2]).toBe('Double-click the button “OK”');
+    expect(h.log.results[2]![0]!.isError).toBeFalsy();
     expect(h.performed[1]).toEqual({ type: 'click', x: 1000, y: 500, button: 'left', count: 2 });
     expect(h.performed).toHaveLength(2);
   });
@@ -418,6 +432,73 @@ describe('system prompt', () => {
     expect(r[2]!.isError).toBe(true);
     expect(r[2]!.text).toMatch(/no longer where it was/);
     expect(r[3]!.isError).toBe(true);
+    expect(r[3]!.text).toMatch(/^Skipped/);
+  });
+
+  it('does not click when the screen around the target changed after the screenshot, then accepts the repeated click', async () => {
+    // A 320x160 grey copy; display 1 is 2000x1000 desktop points, so desktop (1001, 501) is cell (160, 80).
+    const flat = new Uint8Array(320 * 160).fill(50);
+    const moved = flat.slice();
+    for (let y = 75; y < 86; y++) moved.fill(200, y * 320 + 150, y * 320 + 172);
+    const farAway = flat.slice();
+    for (let y = 5; y < 16; y++) farAway.fill(200, y * 320 + 10, y * 320 + 40);
+    const click = call({ name: 'click', input: { x: 500, y: 250 } });
+    // The model saw the flat screen; by the time the click is approved the target area looks different.
+    let looks = 0;
+    const h = harness({ screenAccess: true, actionsEnabled: true }, [click, click, end('done')], 1, undefined, () => (looks++ === 0 ? flat : moved));
+    const stop = h.approve('once');
+    await h.agent.send('press it');
+    stop();
+    const refused = h.log.results[0]![0]!;
+    expect(refused.isError).toBe(true);
+    expect(refused.text).toMatch(/changed after the screenshot you aimed on/);
+    expect(refused.image).toBeTruthy();
+    // The same click again, now aimed on the new picture, goes through.
+    expect(h.log.results[1]![0]!.isError).toBeFalsy();
+    expect(h.performed).toEqual([{ type: 'click', x: 1001, y: 501, button: 'left', count: 1 }]);
+
+    // A change somewhere else on the screen does not stop the click.
+    let looks2 = 0;
+    const other = harness({ screenAccess: true, actionsEnabled: true }, [click, end('done')], 1, undefined, () => (looks2++ === 0 ? flat : farAway));
+    const stop2 = other.approve('once');
+    await other.agent.send('press it');
+    stop2();
+    expect(other.log.results[0]![0]!.isError).toBeFalsy();
+    expect(other.performed).toHaveLength(1);
+  });
+
+  it('stops when the user moves the pointer while it works without asking, and refuses over-long batches', async () => {
+    let pointer = { x: 0, y: 0 };
+    const three = call({ name: 'click', input: { x: 100, y: 100 } }, { name: 'press_keys', input: { keys: 'tab' } }, { name: 'click', input: { x: 200, y: 100 } });
+    const h = harness({ screenAccess: true, actionsEnabled: true }, [three, end('never reached')], 1, undefined, undefined, () => pointer);
+    const stop = h.approve('chat');
+    // Hover leaves the pointer at the click (201, 201); the user then drags it away.
+    h.afterPerform = (a) => void (pointer = a.type === 'click' ? { x: 500, y: 400 } : pointer);
+    await h.agent.send('go');
+    stop();
+    expect(h.performed).toEqual([{ type: 'click', x: 201, y: 201, button: 'left', count: 1 }]);
+    expect(h.events.some((e) => e.type === 'item' && e.item.kind === 'error' && /pointer was moved/.test(e.item.text))).toBe(true);
+    expect(h.agent.busy).toBe(false);
+
+    const nine = Array.from({ length: 9 }, () => ({ name: 'press_keys', input: { keys: 'tab' } }));
+    const many = harness({ actionsEnabled: true }, [call(...nine), end('ok')]);
+    const stop2 = many.approve('chat');
+    await many.agent.send('go');
+    stop2();
+    expect(many.performed).toEqual([]);
+    expect(many.log.results[0]!.every((r) => r.isError && /at most 8 actions/.test(r.text))).toBe(true);
+  });
+
+  it('does not attach a screenshot that shows nothing new', async () => {
+    const same = new Uint8Array(100).fill(9);
+    const h = harness({ screenAccess: true, actionsEnabled: true }, [call({ name: 'take_screenshot', input: {} }), end('ok')], 1, undefined, () => same);
+    await h.agent.send('watch');
+    expect(h.log.results[0]![0]!.image).toBeUndefined();
+    expect(h.log.results[0]![0]!.text).toMatch(/has changed since the last screenshot, so it is not attached again/);
+    let n = 0;
+    const changing = harness({ screenAccess: true, actionsEnabled: true }, [call({ name: 'take_screenshot', input: {} }), end('ok')], 1, undefined, () => new Uint8Array(100).fill(n++ * 50));
+    await changing.agent.send('watch');
+    expect(changing.log.results[0]![0]!.image).toBeTruthy();
   });
 
   it('offers click_element only where the controls can be read', async () => {

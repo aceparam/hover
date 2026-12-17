@@ -221,3 +221,37 @@ export function sameLook(a: Uint8Array | undefined, b: Uint8Array | undefined): 
   }
   return true;
 }
+
+/** Whether two small grey copies are the same picture, with no tolerance beyond capture noise. */
+export function identicalLook(a: Uint8Array | undefined, b: Uint8Array | undefined): boolean {
+  if (!a || !b || a.length !== b.length || a.length === 0) return false;
+  for (let i = 0; i < a.length; i++) if (Math.abs(a[i]! - b[i]!) > 6) return false;
+  return true;
+}
+
+/**
+ * Whether the area around a point looks the same in two small grey copies of
+ * one display. The point is given as a fraction of the display's width and
+ * height. A few differing cells (a caret, a tooltip's edge) still count as the
+ * same; a target that moved, scrolled away or got covered does not.
+ * Null when there is nothing to compare.
+ */
+export function patchSame(a: Uint8Array | undefined, b: Uint8Array | undefined, fx: number, fy: number, width = LOOK_WIDTH): boolean | null {
+  if (!a || !b || a.length !== b.length || a.length === 0 || a.length % width !== 0) return null;
+  const height = a.length / width;
+  const cx = Math.round(fx * width);
+  const cy = Math.round(fy * height);
+  // About 240x108 pixels of a 1456-wide screenshot.
+  const x0 = Math.max(0, cx - 27);
+  const x1 = Math.min(width - 1, cx + 27);
+  const y0 = Math.max(0, cy - 12);
+  const y1 = Math.min(height - 1, cy + 12);
+  let differing = 0;
+  for (let y = y0; y <= y1; y++) {
+    for (let x = x0; x <= x1; x++) {
+      const i = y * width + x;
+      if (Math.abs(a[i]! - b[i]!) > 24 && ++differing > 12) return false;
+    }
+  }
+  return true;
+}

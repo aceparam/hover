@@ -280,7 +280,12 @@ public static class HoverInput {
 
   // Types text as Unicode key events: works with any characters and any keyboard layout.
   public static void TypeText(string text) {
+    // If another app comes to the front part-way, the rest would go to the wrong place: stop there.
+    uint app = Owner(GetForegroundWindow());
+    int typed = 0;
     foreach (char c in text.Replace("\\r\\n", "\\n")) {
+      if (typed > 0 && typed % 8 == 0 && Owner(GetForegroundWindow()) != app) throw new Exception("Stopped typing after " + typed + " characters: another app came to the front. The rest was not typed.");
+      typed++;
       if (c == '\\n') { Vk(0x0D, false); Vk(0x0D, true); }
       else if (c == '\\t') { Vk(0x09, false); Vk(0x09, true); }
       else { Key(0, c, 4); Key(0, c, 6); }

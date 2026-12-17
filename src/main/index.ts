@@ -528,6 +528,7 @@ if (!app.requestSingleInstanceLock()) {
       openUrl: (url) => shell.openExternal(url),
       releaseFocus,
       elements: screenTargets,
+      cursor: () => screen.getCursorScreenPoint(),
       platform: process.platform,
     });
 
