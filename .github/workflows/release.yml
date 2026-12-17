@@ -68,7 +68,7 @@ jobs:
           persist-credentials: false
       - name: Version
         run: echo "TAG=v$(jq -r .version package.json)" >> "$GITHUB_ENV"
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           path: files
           merge-multiple: true
