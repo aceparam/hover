@@ -1,6 +1,6 @@
 import { type BrowserWindow, desktopCapturer, nativeImage, screen, systemPreferences } from 'electron';
 import { activeWindowRect } from './actions/drivers';
-import { chooseDisplay, drawRing, fitSize, matchSource, orderDisplays, type ScreenFrame, toImagePoint } from './actions/geometry';
+import { capSize, chooseDisplay, drawRing, fitSize, type ImageLimit, matchSource, orderDisplays, type ScreenFrame, toImagePoint } from './actions/geometry';
 import { type ImageData, UserFacingError } from './providers/types';
 
 export interface Capture {
@@ -23,6 +23,8 @@ const delay = (ms: number) => new Promise((r) => setTimeout(r, ms));
 export interface CaptureOptions {
   /** Longest edge of the image in pixels. Default: the largest size models take without resizing. */
   maxEdge?: number;
+  /** A tighter size limit for models that would otherwise resize the picture themselves. */
+  limit?: ImageLimit;
   /** JPEG quality, 1-100. */
   quality?: number;
   /** Linux only: skip hiding Hover's window. Used for continuous capture, where hiding would make it flicker. */
@@ -55,6 +57,7 @@ export async function captureScreen(win: BrowserWindow | null, options: CaptureO
   const display = ordered[index];
   if (!display) throw new UserFacingError('Hover could not find a display to capture.');
   let size = fitSize(Math.round(display.size.width * display.scaleFactor), Math.round(display.size.height * display.scaleFactor));
+  size = capSize(size, options.limit);
   if (options.maxEdge && Math.max(size.width, size.height) > options.maxEdge) {
     const k = options.maxEdge / Math.max(size.width, size.height);
     size = { width: Math.round(size.width * k), height: Math.round(size.height * k) };

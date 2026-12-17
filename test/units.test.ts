@@ -3,7 +3,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { buildCommand, inputControlStatus } from '../src/main/actions/drivers';
-import { fitSize, chooseDisplay, drawRing, ringRadius, toImagePoint, matchSource, orderDisplays, toDesktopPoint } from '../src/main/actions/geometry';
+import { capSize, imageLimitFor, fitSize, chooseDisplay, drawRing, ringRadius, toImagePoint, matchSource, orderDisplays, toDesktopPoint } from '../src/main/actions/geometry';
 import { instantCommand } from '../src/main/actions/instant';
 import { quickThinking } from '../src/main/providers/google';
 import { parseCombo } from '../src/main/actions/keys';
@@ -457,5 +457,45 @@ describe('compact bar', () => {
 
   it('narrows on a small display', () => {
     expect(barBounds({ x: 0, y: 0, width: 500, height: 800 }, 52)).toMatchObject({ x: 24, width: 452 });
+  });
+});
+
+describe('screenshot size per model', () => {
+  const older = { long: 2048, short: 768 };
+
+  it('gives older GPT vision models, and unknown ones, a picture they will not resize', () => {
+    for (const id of ['gpt-4o', 'gpt-4o-mini', 'gpt-4.1', 'gpt-5', 'gpt-5-mini', 'gpt-5.1', 'gpt-5.1-codex', 'gpt-5-codex', 'o3', 'o4-mini', 'codex-mini-latest', 'some-future-thing']) {
+      expect(imageLimitFor('openai', id), id).toEqual(older);
+    }
+  });
+
+  it('leaves the size alone for models that keep it', () => {
+    for (const id of ['gpt-5.2', 'gpt-5.4', 'gpt-5.4-mini', 'gpt-5.5', 'gpt-5.6-sol', 'gpt-5.10', 'gpt-6-astra', 'GPT-5.5', 'gpt-4.1-mini']) {
+      expect(imageLimitFor('openai', id), id).toBeUndefined();
+    }
+    expect(imageLimitFor('anthropic', 'claude-opus-4-7')).toBeUndefined();
+    expect(imageLimitFor('google', 'gemini-2.5-flash')).toBeUndefined();
+  });
+
+  it('shrinks a full-HD screenshot to exactly what an older GPT model would have made of it', () => {
+    // 1920x1080 is first fitted to 1568x882; the model would then scale the short side to 768.
+    expect(capSize(fitSize(1920, 1080), older)).toEqual({ width: 1365, height: 768 });
+    expect(capSize({ width: 882, height: 1568 }, older)).toEqual({ width: 768, height: 1365 });
+  });
+
+  it('never enlarges, and does nothing without a limit', () => {
+    expect(capSize({ width: 1024, height: 768 }, older)).toEqual({ width: 1024, height: 768 });
+    expect(capSize({ width: 800, height: 600 }, older)).toEqual({ width: 800, height: 600 });
+    expect(capSize({ width: 1568, height: 882 }, undefined)).toEqual({ width: 1568, height: 882 });
+    expect(capSize({ width: 3000, height: 400 }, older)).toEqual({ width: 2048, height: 273 });
+  });
+
+  it('a click on the smaller picture still lands on the same spot of the screen', () => {
+    const bounds = { x: 0, y: 0, width: 1280, height: 720 };
+    // The same on-screen point, 75% across and 50% down, in each picture.
+    const large = toDesktopPoint({ image: { width: 1568, height: 882 }, bounds }, 1176, 441);
+    const small = toDesktopPoint({ image: { width: 1365, height: 768 }, bounds }, 1024, 384);
+    expect(Math.abs(large.x - small.x)).toBeLessThanOrEqual(1);
+    expect(Math.abs(large.y - small.y)).toBeLessThanOrEqual(1);
   });
 });

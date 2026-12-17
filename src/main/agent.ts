@@ -1,7 +1,7 @@
 import crypto from 'node:crypto';
 import type { ApprovalDecision, ChatEvent, ProviderId, Settings, TranscriptItem } from '../shared/types';
 import type { InputAction } from './actions/drivers';
-import { type ScreenFrame, toDesktopPoint } from './actions/geometry';
+import { type ImageLimit, imageLimitFor, type ScreenFrame, toDesktopPoint } from './actions/geometry';
 import { instantCommand } from './actions/instant';
 import { parseCombo } from './actions/keys';
 import { availableTools, summarize, type ToolDef, type ToolInput, validateInput, withGrid } from './actions/tools';
@@ -18,7 +18,7 @@ export interface AgentDeps {
   getProvider(id: ProviderId): Provider;
   emit(event: ChatEvent): void;
   /** Captures a display: the given one (1 = leftmost), else the one the user is working on. */
-  capture(display?: number, mark?: { x: number; y: number }): Promise<{ image: ImageData; frame: ScreenFrame; display?: { index: number; count: number }; marked?: boolean }>;
+  capture(display?: number, mark?: { x: number; y: number }, limit?: ImageLimit): Promise<{ image: ImageData; frame: ScreenFrame; display?: { index: number; count: number }; marked?: boolean }>;
   /** Performs a mouse/keyboard action. Coordinates are desktop points. */
   /** May resolve with the title of the window that received keystrokes. */
   perform(action: InputAction): Promise<string | void>;
@@ -147,6 +147,8 @@ export class Agent {
   private pinnedDisplay: number | undefined;
   /** Non-zero when the current model points on a 0-grid scale instead of in pixels. */
   private grid = 0;
+  /** A smaller screenshot size for models that would resize the usual one and then point on their own copy. */
+  private imageLimit: ImageLimit | undefined;
   /** Where the last click landed (desktop point), until it has been shown on a screenshot. */
   private lastClick: { x: number; y: number } | undefined;
   private draft: Draft | null = null;
@@ -351,6 +353,7 @@ export class Agent {
     const session = this.session;
     // Gemini models are trained to point on a 0-1000 grid; the others point in pixels.
     this.grid = settings.model.provider === 'google' ? 1000 : 0;
+    this.imageLimit = imageLimitFor(settings.model.provider, settings.model.id);
 
     let screenshot: ImageData | undefined;
     let displayNote = '';
@@ -360,7 +363,7 @@ export class Agent {
       try {
         this.pinnedDisplay = undefined;
         this.lastClick = undefined;
-        const shot = await this.deps.capture();
+        const shot = await this.deps.capture(undefined, undefined, this.imageLimit);
         screenshot = shot.image;
         const notes: string[] = [];
         if (shot.display && shot.display.count > 1) notes.push(`The attached screenshot is display ${shot.display.index} of ${shot.display.count}, numbered from the left; take_screenshot can show another one.`);
@@ -490,7 +493,7 @@ export class Agent {
       try {
         if (tool.name === 'take_screenshot') {
           const wanted = typeof input.display === 'number' ? input.display : this.pinnedDisplay;
-          const shot = await this.deps.capture(wanted, this.lastClick);
+          const shot = await this.deps.capture(wanted, this.lastClick, this.imageLimit);
           if (typeof input.display === 'number' && shot.display && shot.display.index !== input.display) {
             throw new Error(`There is no display ${input.display}. There ${shot.display.count === 1 ? 'is 1 display' : `are ${shot.display.count} displays`}.`);
           }
@@ -534,7 +537,7 @@ export class Agent {
       if (last) {
         try {
           await this.delay(SETTLE_MS);
-          const shot = await this.deps.capture(this.pinnedDisplay, this.lastClick);
+          const shot = await this.deps.capture(this.pinnedDisplay, this.lastClick, this.imageLimit);
           const how = this.seen(shot);
           last.image = shot.image;
           last.text = `${last.text} The attached screenshot shows ${describeDisplay(shot.display)} after this action. ${how}${this.ringNote(shot)}`;

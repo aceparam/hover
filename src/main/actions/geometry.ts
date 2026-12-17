@@ -42,6 +42,41 @@ export function fitSize(width: number, height: number): Size {
   return { width: lo, height: Math.max(roundHalfEven(lo / aspect), 1) };
 }
 
+/** The largest picture a model takes without resizing it itself: longest and shortest edge, in pixels. */
+export interface ImageLimit {
+  long: number;
+  short: number;
+}
+
+/** Scales a size down, keeping its shape, until it is inside the limit. Never enlarges. */
+export function capSize(size: Size, limit: ImageLimit | undefined): Size {
+  if (!limit) return size;
+  const long = Math.max(size.width, size.height);
+  const short = Math.min(size.width, size.height);
+  const k = Math.min(1, limit.long / long, limit.short / short);
+  return k === 1 ? size : { width: Math.max(1, Math.floor(size.width * k)), height: Math.max(1, Math.floor(size.height * k)) };
+}
+
+/**
+ * A model that resizes a screenshot answers with positions on its own, smaller
+ * copy, and the click then lands short of the target, further off the further
+ * it is from the top-left corner. So the picture is sent at a size the model
+ * keeps as it is.
+ *
+ * OpenAI's older vision models (GPT-4o, GPT-4.1, GPT-5 and 5.1, the o-series)
+ * shrink any image whose shortest side is over 768 px, or longest over 2048 px.
+ * The newer ones (GPT-5.2 and later) keep images of the size Hover sends. A
+ * model Hover does not recognise gets the smaller size, which every one of them
+ * keeps. Claude models keep the default size; Gemini models point on a grid,
+ * which does not depend on the size.
+ */
+export function imageLimitFor(provider: string, model: string): ImageLimit | undefined {
+  if (provider !== 'openai') return undefined;
+  const id = model.toLowerCase();
+  const keepsSize = /^gpt-(5\.[2-9]|5\.\d\d|[6-9]|\d\d)/.test(id) || id.startsWith('gpt-4.1-mini');
+  return keepsSize ? undefined : { long: 2048, short: 768 };
+}
+
 export interface ScreenFrame {
   /** Size of the image the model saw. */
   image: Size;

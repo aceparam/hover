@@ -512,7 +512,7 @@ if (!app.requestSingleInstanceLock()) {
           if (!win.isVisible()) win.showInactive();
         }
       },
-      capture: (display, mark) => captureScreen(win, { display, mark }),
+      capture: (display, mark, limit) => captureScreen(win, { display, mark, limit }),
       perform: performAction,
       openUrl: (url) => shell.openExternal(url),
       releaseFocus,
