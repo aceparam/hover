@@ -144,8 +144,12 @@ function renderChat(): HTMLElement {
         'div',
         { class: 'empty' },
         h('h2', {}, none ? 'Welcome to Hover' : 'What can I help with?'),
-        h('p', {}, none ? 'Connect Claude, GPT or Gemini with your own account to get started.' : 'Ask anything. Turn on Screen to let Hover see what you are looking at, and Act to let it work in your apps.'),
-        none ? h('button', { class: 'btn primary', onClick: openSettings }, 'Connect a model') : h('p', {}, 'Press ', h('kbd', {}, state.settings.hotkey.replace(/\+/g, ' + ')), ' anywhere to show or hide Hover.'),
+        // The steps say the same thing, so the introduction is only shown once they are hidden.
+        state.settings.showGuide ? null : h('p', {}, none ? 'Connect Claude, GPT or Gemini with your own account to get started.' : 'Ask anything. Turn on Screen to let Hover see what you are looking at, and Act to let it work in your apps.'),
+        none && !state.settings.showGuide ? h('button', { class: 'btn primary', onClick: openSettings }, 'Connect a model') : null,
+        state.settings.showGuide ? renderGuide() : null,
+        none ? null : renderExamples(),
+        none ? null : h('p', { class: 'hint' }, 'Press ', h('kbd', {}, state.settings.hotkey.replace(/\+/g, ' + ')), ' anywhere to show or hide Hover.'),
       ),
     );
   } else {
@@ -153,6 +157,46 @@ function renderChat(): HTMLElement {
     if (state.busy) chatEl.append(thinkingRow());
   }
   return chatEl;
+}
+
+/** The three things a new user has to do once, each a button that does it. */
+function renderGuide(): HTMLElement {
+  const s = state.settings;
+  const hasModel = connected().length > 0 && !!s.model;
+  const step = (id: string, done: boolean, title: string, detail: string, onClick: () => void) =>
+    h('button', { class: `guide-step${done ? ' done' : ''}`, id, 'aria-pressed': String(done), onClick }, h('span', { class: 'guide-mark' }, done ? '✓' : ''), h('span', {}, h('strong', {}, title), h('small', {}, detail)));
+  return h(
+    'div',
+    { class: 'guide', id: 'guide' },
+    step('guide-model', hasModel, hasModel ? 'Model connected' : connected().length ? 'Choose a model' : 'Connect a model', 'Your own Claude, GPT or Gemini account. Hover has no account of its own.', () => (connected().length ? toggleMenu() : openSettings())),
+    step('guide-screen', s.screenAccess, 'Let Hover see your screen', 'A screenshot goes to your model with each message, only while Screen is on.', () => setSetting({ screenAccess: !s.screenAccess })),
+    step('guide-act', s.actionsEnabled, 'Let Hover work in your apps', 'It clicks and types for you, and asks before every action.', () => setSetting({ actionsEnabled: !s.actionsEnabled })),
+    h('button', { class: 'link', id: 'guide-hide', onClick: () => setSetting({ showGuide: false }) }, hasModel ? 'Hide these steps' : 'Skip'),
+  );
+}
+
+/** Things to try, matched to what is switched on. Choosing one fills the box; the user still sends it. */
+function renderExamples(): HTMLElement {
+  const s = state.settings;
+  const ideas = s.actionsEnabled && s.screenAccess ? ['Open a new browser tab and search for the weather this weekend', 'Reply to this message saying I will be ten minutes late'] : s.screenAccess ? ['What is on my screen?', 'Summarise what I am looking at'] : ['Write a short, polite email declining a meeting', 'Explain this in plain words: …'];
+  return h(
+    'div',
+    { class: 'examples', id: 'examples' },
+    ...ideas.map((text) =>
+      h(
+        'button',
+        {
+          class: 'example',
+          onClick: () => {
+            draft = text;
+            render();
+            inputEl?.focus();
+          },
+        },
+        text,
+      ),
+    ),
+  );
 }
 
 function thinkingRow(): HTMLElement {
@@ -830,6 +874,22 @@ function renderSettings(): HTMLElement {
         })(),
         h('span', {}, h('strong', {}, 'Tell me about new versions'), h('small', {}, 'Once a day Hover asks GitHub for the latest release number. It never downloads or installs anything itself.')),
       ),
+    ),
+    h('h3', {}, 'Troubleshooting'),
+    h(
+      'div',
+      { class: 'card' },
+      h(
+        'label',
+        { class: 'check' },
+        (() => {
+          const box = h('input', { type: 'checkbox', id: 'diagnostics', onChange: () => setSetting({ diagnostics: box.checked }) });
+          box.checked = s.diagnostics;
+          return box;
+        })(),
+        h('span', {}, h('strong', {}, 'Keep a diagnostics log'), h('small', {}, 'For bug reports. Records versions, which actions ran, whether they worked and error messages, which can name the app an action was aimed at. Never your messages, replies, typed text or screenshots. The file stays on this computer; Hover does not send it anywhere.')),
+      ),
+      h('div', { class: 'row' }, h('button', { class: 'btn', id: 'show-log', onClick: () => api.showLog() }, 'Show log file'), h('button', { class: 'btn', id: 'show-guide', onClick: () => ((view = 'chat'), void setSetting({ showGuide: true })) }, 'Show getting-started steps')),
     ),
     h('div', { class: 'sheet-foot' }, h('span', {}, `Hover ${state.version}`, state.update ? h('a', { href: state.update.url, id: 'update-link' }, ` · ${state.update.version} is available`) : null), h('button', { class: 'btn danger', onClick: () => api.quit() }, 'Quit Hover')),
   );

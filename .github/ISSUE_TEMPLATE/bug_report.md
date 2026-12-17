@@ -18,4 +18,6 @@ labels: bug
 
 **For a wrong click or wrong window:** the "In:" or "Sent to:" line shown on the action
 
+**Diagnostics log** (optional, and very helpful for wrong clicks or failed actions): turn on Settings → Troubleshooting → "Keep a diagnostics log", repeat the problem, press "Show log file" and attach it. It holds versions, which actions ran and error messages, not your messages or screenshots. Read it first: an error line can name the app or window involved.
+
 Please do not include API keys, and check screenshots for private content.

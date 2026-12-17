@@ -8,6 +8,7 @@ import { instantCommand } from '../src/main/actions/instant';
 import { quickThinking } from '../src/main/providers/google';
 import { parseCombo } from '../src/main/actions/keys';
 import { availableTools, summarize, TOOLS, validateInput } from '../src/main/actions/tools';
+import { Diagnostics } from '../src/main/diagnostics';
 import { Store } from '../src/main/store';
 import { checkForUpdate, isNewer, RELEASES_PAGE } from '../src/main/update';
 
@@ -411,5 +412,48 @@ describe('update check', () => {
     expect(await checkForUpdate('0.1.0', reply(null))).toBeNull();
     expect(await checkForUpdate('0.1.0', reply({ tag_name: 42 }))).toBeNull();
     expect(await checkForUpdate('0.1.0', async () => { throw new Error('offline'); })).toBeNull();
+  });
+});
+
+describe('diagnostics log', () => {
+  const dir = () => fs.mkdtempSync(path.join(os.tmpdir(), 'hover-diag-'));
+
+  it('writes nothing while it is switched off', () => {
+    const log = new Diagnostics(dir(), () => false);
+    log.log('start', { version: '1.0.0' });
+    expect(fs.existsSync(log.file)).toBe(false);
+  });
+
+  it('writes one line per entry with a time, the event and its fields', () => {
+    const log = new Diagnostics(dir(), () => true, () => new Date('2026-01-02T03:04:05Z'));
+    log.log('tool', { name: 'click', status: 'error', error: 'No window', skipped: undefined, count: 2, ok: false });
+    expect(fs.readFileSync(log.file, 'utf8')).toBe('2026-01-02T03:04:05.000Z tool name="click" status="error" error="No window" count=2 ok=false\n');
+  });
+
+  it('keeps a value on its own line, so it cannot fake another entry', () => {
+    const log = new Diagnostics(dir(), () => true);
+    log.log('error', { message: 'first\n2026-01-01T00:00:00.000Z tool name="fake"\r\u2028more' });
+    const lines = fs.readFileSync(log.file, 'utf8').trimEnd().split('\n');
+    expect(lines).toHaveLength(1);
+  });
+
+  it('cuts long values short', () => {
+    const log = new Diagnostics(dir(), () => true);
+    log.log('error', { message: 'x'.repeat(5000) });
+    expect(fs.readFileSync(log.file, 'utf8').length).toBeLessThan(400);
+  });
+
+  it('starts a new file at about 1 MB and keeps one old one', () => {
+    const log = new Diagnostics(dir(), () => true);
+    fs.mkdirSync(path.dirname(log.file), { recursive: true });
+    fs.writeFileSync(log.file, 'x'.repeat(1024 * 1024));
+    log.log('start');
+    expect(fs.statSync(`${log.file}.1`).size).toBe(1024 * 1024);
+    expect(fs.statSync(log.file).size).toBeLessThan(100);
+  });
+
+  it('creates an empty file to show when asked', () => {
+    const log = new Diagnostics(path.join(dir(), 'logs'), () => false);
+    expect(fs.existsSync(log.touch())).toBe(true);
   });
 });

@@ -1,6 +1,6 @@
 import path from 'node:path';
 import { app, BrowserWindow, globalShortcut, ipcMain, Menu, nativeImage, net, safeStorage, screen, shell, systemPreferences, Tray } from 'electron';
-import { PROVIDERS, type ApprovalDecision, type AppState, type PermissionStatus, type ProviderId, type Settings } from '../shared/types';
+import { PROVIDERS, type ApprovalDecision, type AppState, type ChatEvent, type PermissionStatus, type ProviderId, type Settings } from '../shared/types';
 import { inputControlStatus, perform, releaseKeyboard, shutDown, warmUp, type InputAction } from './actions/drivers';
 import { Agent } from './agent';
 import { OAuthError, OpenAIOAuth, signedOut } from './auth/openai-oauth';
@@ -9,6 +9,7 @@ import { LiveSession } from './live';
 import { FakeProvider } from './providers/fake';
 import { ProviderRegistry } from './providers';
 import { UserFacingError } from './providers/types';
+import { Diagnostics } from './diagnostics';
 import { Store } from './store';
 import { checkForUpdate, RELEASES_PAGE, type UpdateInfo } from './update';
 
@@ -131,12 +132,14 @@ function registerHotkey(accelerator: string): boolean {
 }
 
 /** Saves settings and tells the window, for changes made outside it (the tray menu). */
+let diagnostics: Diagnostics;
 let update: UpdateInfo | null = null;
 const UPDATE_EVERY_MS = 24 * 60 * 60 * 1000;
 
 function setUpdate(found: UpdateInfo | null): void {
   if (found?.version === update?.version) return;
   update = found;
+  if (found) diagnostics.log('update-available', { version: found.version });
   if (win && !win.isDestroyed()) win.webContents.send('hover:update', update);
   updateTrayMenu();
 }
@@ -152,6 +155,44 @@ async function lookForUpdate(): Promise<void> {
   }
   // Electron's own fetch, so the request follows the system's proxy settings like a browser would.
   setUpdate(await checkForUpdate(app.getVersion(), (url, init) => net.fetch(url, init)));
+}
+
+/** What a bug report needs to know about the computer. No names, paths or content. */
+function logStart(): void {
+  const s = store.getSettings();
+  diagnostics.log('start', {
+    version: app.getVersion(),
+    packaged: app.isPackaged,
+    platform: process.platform,
+    arch: process.arch,
+    os: process.getSystemVersion(),
+    electron: process.versions.electron,
+    displays: screen.getAllDisplays().map((d) => `${d.size.width}x${d.size.height}@${d.scaleFactor}`).join(' '),
+    model: s.model ? `${s.model.provider}/${s.model.id}` : 'none',
+    screen: s.screenAccess,
+    act: s.actionsEnabled,
+    fast: s.fast,
+    listening: s.listening,
+  });
+}
+
+const toolNames = new Map<string, string>();
+
+/** Records which tools ran and how they ended. Never the request, the reply or what an action contained. */
+function logChatEvent(event: ChatEvent): void {
+  if (event.type === 'busy') {
+    const model = store.getSettings().model;
+    diagnostics.log(event.busy ? 'turn-start' : 'turn-end', event.busy ? { model: model ? `${model.provider}/${model.id}` : 'none' } : {});
+    if (!event.busy) toolNames.clear();
+  } else if (event.type === 'item' && event.item.kind === 'tool') {
+    toolNames.set(event.item.id, event.item.name);
+    diagnostics.log('tool', { name: event.item.name, status: event.item.status });
+  } else if (event.type === 'tool-update') {
+    // The detail of a failure is Hover's own error message; it can name the app or window an action was aimed at.
+    diagnostics.log('tool', { name: toolNames.get(event.id), status: event.status, error: event.status === 'error' ? event.detail : undefined });
+  } else if (event.type === 'item' && event.item.kind === 'error') {
+    diagnostics.log('error', { message: event.item.text });
+  }
 }
 
 function applySettings(patch: Partial<Settings>): void {
@@ -278,6 +319,7 @@ function registerIpc(): void {
     }
     if (typeof patch.launchAtLogin === 'boolean' && app.isPackaged) app.setLoginItemSettings({ openAtLogin: patch.launchAtLogin });
     const saved = store.updateSettings(patch);
+    if (saved.diagnostics && !before.diagnostics) logStart();
     if (saved.checkForUpdates !== before.checkForUpdates) void lookForUpdate();
     if (saved.actionsEnabled) warmUp();
     live.settingsChanged();
@@ -401,6 +443,8 @@ function registerIpc(): void {
     return systemPreferences.askForMediaAccess('microphone').catch(() => false);
   });
 
+  handle('showLog', () => shell.showItemInFolder(diagnostics.touch()));
+
   handle('openExternal', (url: unknown) => {
     if (typeof url === 'string' && isHttpUrl(url)) void shell.openExternal(url);
   });
@@ -425,6 +469,8 @@ if (!app.requestSingleInstanceLock()) {
       encrypt: (plain) => safeStorage.encryptStringAsync(plain),
       decrypt: async (data) => (await safeStorage.decryptStringAsync(data)).result,
     });
+    diagnostics = new Diagnostics(path.join(app.getPath('userData'), 'logs'), () => store.getSettings().diagnostics);
+    logStart();
     oauth = new OpenAIOAuth({ openUrl: (url) => shell.openExternal(url) });
     registry = new ProviderRegistry(store, oauth);
     if (E2E && process.env.HOVER_E2E_FAKE === '1') registry.override(new FakeProvider());
@@ -433,6 +479,7 @@ if (!app.requestSingleInstanceLock()) {
       getSettings: () => store.getSettings(),
       getProvider: (id) => registry.get(id),
       emit: (event) => {
+        logChatEvent(event);
         if (win && !win.isDestroyed()) win.webContents.send('hover:chat', event);
         // An approval is waiting on the user: make sure they can see it.
         if (event.type === 'approval-request' && win) {

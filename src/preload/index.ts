@@ -26,6 +26,7 @@ const api: HoverApi = {
   requestPermission: invoke('requestPermission'),
   requestMicrophone: invoke('requestMicrophone'),
   openExternal: invoke('openExternal'),
+  showLog: invoke('showLog'),
   hide: invoke('hide'),
   quit: invoke('quit'),
   onChatEvent: (cb) => subscribe<ChatEvent>('chat', cb),

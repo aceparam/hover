@@ -8,6 +8,13 @@ Hover floats over whatever app you are using. It can see your screen when you al
 
 > Hover is an independent project. It is not made by, affiliated with or endorsed by OpenAI. "Sky" and "Skydive" are named here only to say what Hover is an alternative to.
 
+<p align="center">
+  <img src="docs/screenshots/getting-started.png" width="270" alt="Hover's first screen: three getting-started steps and example requests" />
+  <img src="docs/screenshots/approval.png" width="270" alt="Hover asking for approval before a click" />
+  <img src="docs/screenshots/settings.png" width="270" alt="Hover's settings: connect Claude, GPT or Gemini" />
+</p>
+<p align="center"><sub>The real interface, captured by the automated test run. The replies in the middle picture come from the scripted stand-in model the tests use, not from a real one.</sub></p>
+
 ## Why Hover
 
 | If you want | Hover gives you |
@@ -129,6 +136,7 @@ API keys are billed per use by the provider, separately from any chat subscripti
 - **Listening is off until you turn it on, and audio stays on your computer.** With Listen on, the microphone stays open (also while Hover is hidden; the tray icon says "listening"). Speech is detected and turned into text by models that ship inside the app ([Silero VAD](https://huggingface.co/onnx-community/silero-vad), MIT, and [Whisper base](https://huggingface.co/onnx-community/whisper-base), Apache-2.0). No audio is stored or sent anywhere; only the resulting text goes to your chosen provider, exactly like a typed message. Approving an action still takes a click: it cannot be done by voice, so something said near your computer cannot make Hover act.
 - **Live mode streams to Google while it is on.** With Live on, your microphone audio and (while Screen is on) a picture of your screen about once a second go to Google's Gemini Live API continuously, not only when you ask something. That is the point of the mode and the reason it is fast, and it is different from Listen, where audio never leaves your computer. Live is never on by itself: it starts when you click it, stops when you click it again or quit, and does not come back on after a restart. The tray icon says so while it is on. Google's terms for your API key apply; on the free tier Google may use what you send to improve its products.
 - **Chats are not saved.** A conversation lives in memory until you start a new chat or quit.
+- **The diagnostics log is off unless you turn it on.** Settings → Troubleshooting → "Keep a diagnostics log" writes a file on your computer for bug reports: versions, which actions ran, whether they worked, and error messages (which can name the app an action was aimed at). It never contains your messages, the replies, typed text or screenshots, and Hover never sends it anywhere; you attach it to a bug report yourself if you want to.
 - **One request that is not to your model provider: the update check.** Once a day Hover asks GitHub's public API for the number of the latest release, and shows "Update to …" if yours is older. The request carries nothing about you or what you do, and Hover never downloads or installs anything itself; the button opens the release page. Turn it off under Settings → General → "Tell me about new versions".
 
 ## Using it

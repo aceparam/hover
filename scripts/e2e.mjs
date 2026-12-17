@@ -55,7 +55,7 @@ const app = await electron.launch({
   // A recorded sentence stands in for the microphone.
   // HOVER_E2E_SCALE runs everything as on a high-DPI display (for example 2 for 200%).
   args: ['.', '--no-sandbox', ...(process.env.HOVER_E2E_SCALE ? [`--force-device-scale-factor=${process.env.HOVER_E2E_SCALE}`] : []), '--use-fake-device-for-media-stream', `--use-file-for-fake-audio-capture=${path.resolve('test/fixtures/speech.wav')}%noloop`],
-  env: { ...process.env, HOVER_E2E: '1', HOVER_E2E_FAKE: '1', HOVER_E2E_LATEST: 'v99.0.0', HOVER_USER_DATA: path.join(tmp, 'data'), HOVER_E2E_LIVE_URL: `http://127.0.0.1:${liveHttp.address().port}` },
+  env: { ...process.env, HOVER_E2E: '1', HOVER_E2E_FAKE: '1', HOVER_USER_DATA: path.join(tmp, 'data'), HOVER_E2E_LIVE_URL: `http://127.0.0.1:${liveHttp.address().port}` },
 });
 let failed = false;
 try {
@@ -91,6 +91,20 @@ page.on('pageerror', (e) => console.error('[app]', e.message));
   await page.click('[data-model="fake-1"]');
   assert.equal(await page.locator('#model-btn').innerText(), 'Fake model');
   step('model can be chosen');
+
+  // Getting started: each step is a button that does the thing, and an example fills the box without sending.
+  assert.equal(await page.locator('#guide-model').getAttribute('aria-pressed'), 'true');
+  await page.click('#guide-screen');
+  await page.locator('#toggle-screen[aria-pressed="true"]').waitFor();
+  assert.match(await page.locator('#examples').innerText(), /What is on my screen\?/);
+  await page.click('#guide-screen');
+  await page.locator('#toggle-screen[aria-pressed="false"]').waitFor();
+  await page.locator('.example').first().click();
+  assert.match(await page.inputValue('#input'), /polite email/);
+  assert.equal(await page.locator('.msg').count(), 0, 'an example is not sent until the user sends it');
+  await page.fill('#input', '');
+  await shot('1b-guide');
+  step('getting-started steps switch things on, and examples fill the message box');
 
   await send('hello');
   await lastAssistant().filter({ hasText: 'Tools: none' }).waitFor();
@@ -277,13 +291,35 @@ $p = 0; [void][W.F]::GetWindowThreadProcessId([W.F]::GetForegroundWindow(), [ref
   await shot('4-settings');
   step('settings show providers and permissions');
 
-  // A newer release was "found" (the test names it; nothing is fetched): the notice shows, and can be switched off.
+  // A newer release is "found" (the test names it; nothing is fetched): the notice shows, and can be switched off.
+  assert.equal(await page.locator('#update-link').count(), 0);
+  await app.evaluate(() => void (process.env.HOVER_E2E_LATEST = 'v99.0.0'));
+  await page.uncheck('#check-updates');
+  await page.check('#check-updates');
   assert.match(await page.locator('#update-link').innerText(), /99\.0\.0 is available/);
   await page.uncheck('#check-updates');
   await page.locator('#update-link').waitFor({ state: 'detached' });
+  await app.evaluate(() => void delete process.env.HOVER_E2E_LATEST);
   await page.check('#check-updates');
-  await page.locator('#update-link').waitFor();
   step('a newer release is announced, and the check can be switched off');
+
+  // The diagnostics log is off until asked for; once on, it records what ran but not what was said or typed.
+  const logFile = path.join(tmp, 'data', 'logs', 'hover-diagnostics.log');
+  assert.ok(!fs.existsSync(logFile), 'no log is written while the setting is off');
+  await page.check('#diagnostics');
+  await page.keyboard.press('Escape');
+  await page.fill('#input', 'a private sentence that must not be logged');
+  await page.keyboard.press('Enter');
+  await page.locator('.msg.assistant').last().waitFor();
+  await page.waitForFunction(() => !document.querySelector('#thinking'));
+  const logged = fs.readFileSync(logFile, 'utf8');
+  assert.match(logged, / start version="/);
+  assert.match(logged, / turn-start model="/);
+  assert.match(logged, / turn-end/);
+  assert.ok(!/private sentence/.test(logged), 'the log must not contain the message');
+  await page.click('#settings-btn');
+  await page.uncheck('#diagnostics');
+  step('the diagnostics log is opt-in and records events, not messages');
 
   await page.keyboard.press('Escape');
   await page.click('[aria-label="New chat"]');

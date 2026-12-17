@@ -35,6 +35,8 @@ The layout of the source is described in the [README](README.md#layout).
 
 - Keep a pull request to one change, and say what it does and how you checked it.
 - Add or update tests for behaviour you change. `npm test`, `npm run typecheck` and the CI run must pass.
+- `node scripts/smoke.mjs` starts the packaged app after `npm run pack` or `npm run dist`; the Package and Release workflows run it on all three systems.
+- The pictures in the README come from the e2e run: `HOVER_E2E_SCALE=2 HOVER_E2E_SHOTS=<folder> npm run e2e`, then copy the ones that changed into `docs/screenshots`.
 - Anything that touches clicking, typing or focus should be checked with `npm run e2e` on the system it affects.
 - Say plainly what you could not test (a system you do not have, a provider you have no account for).
 

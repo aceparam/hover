@@ -45,6 +45,10 @@ export interface Settings {
   planAhead: boolean;
   /** Ask GitHub once a day whether a newer release exists. */
   checkForUpdates: boolean;
+  /** Keep a local log of what Hover did and what failed, for bug reports. Off by default. */
+  diagnostics: boolean;
+  /** Show the getting-started steps on the empty chat. */
+  showGuide: boolean;
 }
 
 export const DEFAULT_SETTINGS: Settings = {
@@ -60,6 +64,8 @@ export const DEFAULT_SETTINGS: Settings = {
   fast: true,
   planAhead: true,
   checkForUpdates: true,
+  diagnostics: false,
+  showGuide: true,
 };
 
 export type TranscriptItem =
@@ -139,6 +145,8 @@ export interface HoverApi {
   /** Asks the OS for microphone access (macOS prompts once). Resolves false when refused. */
   requestMicrophone(): Promise<boolean>;
   openExternal(url: string): Promise<void>;
+  /** Shows the diagnostics log in the file manager. */
+  showLog(): Promise<void>;
   hide(): Promise<void>;
   quit(): Promise<void>;
   onChatEvent(cb: (e: ChatEvent) => void): () => void;
