@@ -4,6 +4,7 @@ import { PROVIDERS, type ApprovalDecision, type AppState, type ChatEvent, type P
 import { inputControlStatus, perform, releaseKeyboard, shutDown, warmUp, type InputAction } from './actions/drivers';
 import { Agent } from './agent';
 import { OAuthError, OpenAIOAuth, signedOut } from './auth/openai-oauth';
+import { barBounds, BAR_MIN_HEIGHT } from './bar';
 import { captureScreen } from './capture';
 import { LiveSession } from './live';
 import { FakeProvider } from './providers/fake';
@@ -49,12 +50,31 @@ function defaultPosition(): { x: number; y: number } {
   return { x: area.x + area.width - WIDTH - MARGIN, y: area.y + MARGIN };
 }
 
+type Layout = { mode: 'bar' | 'panel'; height: number };
+let layout: Layout = { mode: 'panel', height: HEIGHT };
+
+/** Gives the window the shape the page asked for. `place` also moves it to its home position on the display in use. */
+function applyLayout(next: Layout, place: boolean): void {
+  if (!win || win.isDestroyed()) return;
+  const changed = next.mode !== layout.mode;
+  layout = next;
+  const here = win.getBounds();
+  const area = (place ? screen.getDisplayNearestPoint(screen.getCursorScreenPoint()) : screen.getDisplayMatching(here)).workArea;
+  if (next.mode === 'bar') {
+    const home = barBounds(area, next.height, MARGIN);
+    // Once the bar is up, only its height follows the content, so a bar the user dragged stays where they put it.
+    win.setBounds(changed || place ? home : { x: here.x, y: here.y, width: home.width, height: home.height });
+  } else if (changed || place) {
+    win.setBounds({ x: area.x + area.width - WIDTH - MARGIN, y: area.y + MARGIN, width: WIDTH, height: Math.min(HEIGHT, area.height - 2 * MARGIN) });
+  }
+}
+
 function createWindow(): BrowserWindow {
   const w = new BrowserWindow({
     width: WIDTH,
     height: HEIGHT,
-    minWidth: 360,
-    minHeight: 320,
+    minWidth: 320,
+    minHeight: BAR_MIN_HEIGHT,
     ...defaultPosition(),
     show: false,
     frame: false,
@@ -109,7 +129,7 @@ function showWindow(): void {
   if (!win) return;
   // Follow the user to whichever display they are working on.
   const cursorDisplay = screen.getDisplayNearestPoint(screen.getCursorScreenPoint());
-  if (screen.getDisplayMatching(win.getBounds()).id !== cursorDisplay.id) win.setPosition(...(Object.values(defaultPosition()) as [number, number]));
+  if (screen.getDisplayMatching(win.getBounds()).id !== cursorDisplay.id) applyLayout(layout, true);
   win.show();
   win.focus();
   win.webContents.send('hover:shown');
@@ -449,6 +469,12 @@ function registerIpc(): void {
     if (typeof url === 'string' && isHttpUrl(url)) void shell.openExternal(url);
   });
   handle('hide', () => win?.hide());
+  handle('layout', (mode: unknown, height: unknown) => {
+    if (mode !== 'bar' && mode !== 'panel') return;
+    const tall = typeof height === 'number' && Number.isFinite(height) ? height : BAR_MIN_HEIGHT;
+    if (mode === layout.mode && Math.abs(tall - layout.height) < 1) return;
+    applyLayout({ mode, height: tall }, false);
+  });
   handle('quit', () => app.quit());
 }
 

@@ -44,11 +44,15 @@ new WebSocketServer({ server: liveHttp }).on('connection', (ws) => {
 await new Promise((r) => liveHttp.listen(0, '127.0.0.1', r));
 const waitFor = async (check, what) => {
   for (let i = 0; i < 300; i++) {
-    if (check()) return;
+    if (await check()) return;
     await new Promise((r) => setTimeout(r, 100));
   }
   throw new Error(`timed out waiting for ${what}`);
 };
+
+// Most steps drive the full panel; the compact bar has its own step.
+fs.mkdirSync(path.join(tmp, 'data'), { recursive: true });
+fs.writeFileSync(path.join(tmp, 'data', 'settings.json'), JSON.stringify({ compact: false }));
 
 const app = await electron.launch({
   executablePath: electronPath,
@@ -326,6 +330,40 @@ $p = 0; [void][W.F]::GetWindowThreadProcessId([W.F]::GetForegroundWindow(), [ref
   await page.waitForSelector('.empty');
   step('new chat clears the conversation');
 
+  // The compact bar: a small strip centred at the top of the screen that grows only to show a reply.
+  const geometry = () =>
+    app.evaluate(({ BrowserWindow, screen }) => {
+      const w = BrowserWindow.getAllWindows()[0];
+      return { win: w.getBounds(), area: screen.getDisplayMatching(w.getBounds()).workArea };
+    });
+  const panel = await geometry();
+  assert.equal(await page.locator('#guide').count(), 0, 'the getting-started steps end with the first message');
+  await page.click('#compact-btn');
+  await page.waitForSelector('#app.bar');
+  await waitFor(async () => (await geometry()).win.height < 80, 'the window to shrink to the bar');
+  const bar = await geometry();
+  assert.ok(bar.win.y - bar.area.y <= 10, `the bar sits at the top of the screen, got y=${bar.win.y}`);
+  assert.ok(Math.abs(bar.win.x + bar.win.width / 2 - (bar.area.x + bar.area.width / 2)) <= 2, 'the bar is centred');
+  assert.equal(await page.locator('.card-wrap').count(), 0, 'nothing is shown under the bar until there is a reply');
+  await shot('7-bar');
+  await send('hello bar');
+  await lastAssistant().filter({ hasText: 'hello bar' }).waitFor();
+  await page.waitForFunction(() => !document.querySelector('#thinking'));
+  await waitFor(async () => (await geometry()).win.height > bar.win.height + 30, 'the window to grow for the reply');
+  const withReply = await geometry();
+  assert.ok(withReply.win.height < 300, `a short reply needs a small window, got ${withReply.win.height}`);
+  assert.equal(withReply.win.y, bar.win.y);
+  await shot('8-bar-reply');
+  await page.click('#card-close');
+  await waitFor(async () => (await geometry()).win.height === bar.win.height, 'the window to shrink again');
+  await page.click('#expand-btn');
+  await page.waitForSelector('#app:not(.bar)');
+  await waitFor(async () => (await geometry()).win.width === panel.win.width, 'the full panel to come back');
+  assert.equal(await page.locator('.msg.user').count(), 1, 'the conversation is still there in the full window');
+  await page.click('[aria-label="New chat"]');
+  await page.waitForSelector('.empty');
+  step(`the compact bar sits at the top centre (${bar.win.width}x${bar.win.height}), grows to ${withReply.win.height}px for a reply and opens the full window`);
+
   // Voice: the recording is heard, turned into text on-device and sent as a message.
   // Words should appear where the user would type while the recording is still playing.
   await page.evaluate(() => {
@@ -353,28 +391,7 @@ $p = 0; [void][W.F]::GetWindowThreadProcessId([W.F]::GetForegroundWindow(), [ref
   assert.ok(drafts.some((d) => /fellow America/i.test(d)), `the model should get a head start at the pause, drafts: ${JSON.stringify(drafts)}`);
   step(`listening shows words as they are spoken (${heard.length} updates, first ${heard[0]}), plans at the pause (${sentAt - draftAt} ms before the message is sent) and sends the message`);
 
-  // Spoken replies: the on-device voice turns a sentence into audible speech, faster than it takes to say it.
-  const spoken = await page.evaluate(async () => {
-    const worker = new Worker('tts-worker.js', { type: 'module' });
-    const next = () => new Promise((resolve) => (worker.onmessage = (e) => resolve(e.data)));
-    worker.postMessage({ type: 'init' });
-    const ready = await next();
-    if (ready.type !== 'ready') return { error: ready.message };
-    const started = performance.now();
-    worker.postMessage({ type: 'speak', id: 0, text: 'I opened Notepad and typed your note.' });
-    const audio = await next();
-    worker.terminate();
-    if (audio.type !== 'audio') return { error: audio.message };
-    let energy = 0;
-    for (const v of audio.samples) energy += v * v;
-    return { seconds: audio.samples.length / audio.rate, took: (performance.now() - started) / 1000, loudness: Math.sqrt(energy / audio.samples.length) };
-  });
-  assert.ok(!spoken.error, `voice failed: ${spoken.error}`);
-  assert.ok(spoken.seconds > 1 && spoken.seconds < 6, `a sentence should take a few seconds to say, got ${spoken.seconds}`);
-  assert.ok(spoken.loudness > 0.01, 'the audio is not silence');
-  step(`the reply voice speaks a ${spoken.seconds.toFixed(1)}s sentence, generated in ${spoken.took.toFixed(1)}s`);
-
-  // Live mode: microphone and real screen frames stream out; speech, text and tool calls come back.
+  // Live mode: microphone and real screen frames stream out; text and tool calls come back.
   await page.click('#toggle-live');
   await waitFor(() => liveSeen.setup && liveSeen.audio >= 3 && liveSeen.frames.length >= 1, 'live audio and a screen frame');
   assert.equal(liveSeen.frames[0].mimeType, 'image/jpeg');

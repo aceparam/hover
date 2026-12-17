@@ -3,7 +3,6 @@
 //   whisper-base  — speech to text, multilingual, 8-bit quantized (~76 MB)
 //   moonshine-base — fast English speech to text for live partial words (~65 MB)
 //   silero-vad    — detects when someone is speaking (~2 MB)
-//   Piper voice   — text to speech for spoken replies (~63 MB)
 import fs from 'node:fs';
 import path from 'node:path';
 import { Readable } from 'node:stream';
@@ -17,12 +16,6 @@ const MODELS = [
     revision: '27a07b4b52b3a4c5886134bb4320e93e1a4bbc7c',
     files: (f) => !f.startsWith('onnx/') && !f.startsWith('.') && f !== 'README.md',
     extra: ['onnx/encoder_model_quantized.onnx', 'onnx/decoder_model_merged_quantized.onnx'],
-  },
-  {
-    // Natural-sounding voice for spoken replies (Piper, trained on the public-domain LJ Speech recordings, ~63 MB).
-    repo: 'rhasspy/piper-voices',
-    revision: '58a8b9408e89ae616f72cdef2df05ebce43aa58d',
-    extra: ['en/en_US/ljspeech/medium/en_US-ljspeech-medium.onnx', 'en/en_US/ljspeech/medium/en_US-ljspeech-medium.onnx.json'],
   },
   {
     // Fast English recogniser for words-as-you-speak (Moonshine base, MIT licence, ~65 MB). Its cost grows with the

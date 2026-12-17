@@ -8,6 +8,7 @@ import { instantCommand } from '../src/main/actions/instant';
 import { quickThinking } from '../src/main/providers/google';
 import { parseCombo } from '../src/main/actions/keys';
 import { availableTools, summarize, TOOLS, validateInput } from '../src/main/actions/tools';
+import { barBounds, BAR_MAX_HEIGHT, BAR_MIN_HEIGHT, BAR_WIDTH } from '../src/main/bar';
 import { Diagnostics } from '../src/main/diagnostics';
 import { Store } from '../src/main/store';
 import { checkForUpdate, isNewer, RELEASES_PAGE } from '../src/main/update';
@@ -227,30 +228,6 @@ describe('wake word', () => {
   });
 });
 
-// ---------- spoken replies ----------
-import { isEcho, speakable, takeSentences } from '../src/renderer/speech-text';
-
-describe('spoken replies', () => {
-  it('says the words, not the markdown', () => {
-    expect(speakable('## Done\n\n- **Opened** `notes.md` in [Notepad](https://x.y/z)\n- See https://example.com/a?b=1')).toBe('Done Opened notes.md in Notepad See a link');
-    expect(speakable('Run this:\n```js\nconsole.log(1)\n```\nThen restart.')).toBe('Run this: (code is shown on screen) Then restart.');
-  });
-
-  it('releases whole sentences as text streams in, and holds back unfinished code', () => {
-    expect(takeSentences('The file is saved. Now I will')).toEqual({ ready: 'The file is saved. ', rest: 'Now I will' });
-    expect(takeSentences('Version 2.5 is out')).toEqual({ ready: '', rest: 'Version 2.5 is out' });
-    expect(takeSentences('Here it is.\n```js\nlet a = 1.\nlet b')).toEqual({ ready: 'Here it is.\n', rest: '```js\nlet a = 1.\nlet b' });
-  });
-
-  it("tells Hover's own voice in the microphone from the user talking", () => {
-    const spoken = 'I opened Notepad and typed the note. Anything else?';
-    expect(isEcho('I opened notepad and typed the note', spoken)).toBe(true);
-    expect(isEcho('opened Notepad and type the note anything', spoken)).toBe(true);
-    expect(isEcho('No, close it and open the calculator instead', spoken)).toBe(false);
-    expect(isEcho('stop talking please', '')).toBe(false);
-  });
-});
-
 describe('several displays', () => {
   // A 4K laptop panel at 200% on the left, a 1080p monitor above-right, a portrait one further right.
   const laptop = { id: 11, bounds: { x: -1920, y: 0, width: 1920, height: 1080 } };
@@ -455,5 +432,30 @@ describe('diagnostics log', () => {
   it('creates an empty file to show when asked', () => {
     const log = new Diagnostics(path.join(dir(), 'logs'), () => false);
     expect(fs.existsSync(log.touch())).toBe(true);
+  });
+});
+
+describe('compact bar', () => {
+  const desktop = { x: 0, y: 0, width: 1920, height: 1040 };
+
+  it('sits centred just under the top of the display', () => {
+    expect(barBounds(desktop, 52)).toEqual({ x: (1920 - BAR_WIDTH) / 2, y: 6, width: BAR_WIDTH, height: 52 });
+  });
+
+  it('follows a display that is not at the origin, such as a second monitor or one under a menu bar', () => {
+    const second = barBounds({ x: -1280, y: 25, width: 1280, height: 775 }, 60);
+    expect(second.x).toBe(-1280 + (1280 - BAR_WIDTH) / 2);
+    expect(second.y).toBe(31);
+  });
+
+  it('is never shorter than the bar itself nor taller than its limit or the display', () => {
+    expect(barBounds(desktop, 0).height).toBe(BAR_MIN_HEIGHT);
+    expect(barBounds(desktop, Number.NaN).height).toBe(BAR_MIN_HEIGHT);
+    expect(barBounds(desktop, 5000).height).toBe(BAR_MAX_HEIGHT);
+    expect(barBounds({ x: 0, y: 0, width: 800, height: 300 }, 5000).height).toBe(300 - 48);
+  });
+
+  it('narrows on a small display', () => {
+    expect(barBounds({ x: 0, y: 0, width: 500, height: 800 }, 52)).toMatchObject({ x: 24, width: 452 });
   });
 });

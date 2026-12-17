@@ -28,6 +28,7 @@ const api: HoverApi = {
   openExternal: invoke('openExternal'),
   showLog: invoke('showLog'),
   hide: invoke('hide'),
+  layout: invoke('layout'),
   quit: invoke('quit'),
   onChatEvent: (cb) => subscribe<ChatEvent>('chat', cb),
   onShown: (cb) => subscribe<void>('shown', cb),

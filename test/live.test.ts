@@ -126,7 +126,7 @@ describe('live mode', () => {
     expect(JSON.stringify(h.received[0].setup.systemInstruction)).toContain('cannot see the screen');
   });
 
-  it('shows what was said and plays the reply, stopping when the user talks over it', async () => {
+  it('shows what was said and the reply as text, and never passes the reply audio on', async () => {
     const h = await harness({ screenAccess: true });
     await h.live.start();
     h.push({ serverContent: { inputTranscription: { text: 'what is ' } } });
@@ -135,8 +135,8 @@ describe('live mode', () => {
     h.push({ serverContent: { outputTranscription: { text: 'It is a ' } } });
     h.push({ serverContent: { outputTranscription: { text: 'missing file.' } } });
     h.push({ serverContent: { interrupted: true } });
-    await until(() => h.liveEvents.some((e) => e.type === 'interrupted'), 'interruption');
-    expect(h.liveEvents).toContainEqual({ type: 'audio', data: 'QUJD', rate: 24000 });
+    await until(() => h.agent.getTranscript().length === 2, 'the reply');
+    expect(h.liveEvents.every((e) => e.type === 'state')).toBe(true);
     expect(h.agent.getTranscript().map((i) => [i.kind, 'text' in i ? i.text : ''])).toEqual([
       ['user', 'what is this error'],
       ['assistant', 'It is a missing file.'],

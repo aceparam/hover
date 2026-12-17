@@ -37,8 +37,6 @@ export interface Settings {
   wakeWord: boolean;
   /** Language spoken, as a Whisper language code such as "en" or "hi". */
   voiceLanguage: string;
-  /** Read replies aloud with the system's built-in voice. */
-  speakReplies: boolean;
   /** Favour speed: keep the model's private reasoning short, and answer simple shortcut commands without a model. */
   fast: boolean;
   /** Voice: show words while they are spoken and start the model on a draft at the first pause. */
@@ -47,6 +45,8 @@ export interface Settings {
   checkForUpdates: boolean;
   /** Keep a local log of what Hover did and what failed, for bug reports. Off by default. */
   diagnostics: boolean;
+  /** Show Hover as a small bar at the top of the screen instead of the full panel. */
+  compact: boolean;
   /** Show the getting-started steps on the empty chat. */
   showGuide: boolean;
 }
@@ -60,12 +60,12 @@ export const DEFAULT_SETTINGS: Settings = {
   listening: false,
   wakeWord: false,
   voiceLanguage: 'en',
-  speakReplies: true,
   fast: true,
   planAhead: true,
   checkForUpdates: true,
   diagnostics: false,
   showGuide: true,
+  compact: true,
 };
 
 export type TranscriptItem =
@@ -88,11 +88,7 @@ export type ChatEvent =
 /** Live mode: microphone and screen streamed to Gemini's Live API. */
 export type LiveState = 'off' | 'connecting' | 'on' | 'error';
 export type LiveEvent =
-  | { type: 'state'; state: LiveState; message?: string }
-  /** Spoken reply: 16-bit mono PCM, base64. */
-  | { type: 'audio'; data: string; rate: number }
-  /** The user spoke over the reply: stop playing it. */
-  | { type: 'interrupted' };
+  | { type: 'state'; state: LiveState; message?: string };
 
 export interface PermissionStatus {
   platform: NodeJS.Platform;
@@ -148,6 +144,8 @@ export interface HoverApi {
   /** Shows the diagnostics log in the file manager. */
   showLog(): Promise<void>;
   hide(): Promise<void>;
+  /** Tells the main process which shape the window should take: the small top bar (with its content height) or the full panel. */
+  layout(mode: 'bar' | 'panel', height: number): Promise<void>;
   quit(): Promise<void>;
   onChatEvent(cb: (e: ChatEvent) => void): () => void;
   onShown(cb: () => void): () => void;

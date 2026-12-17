@@ -1,8 +1,6 @@
 import DOMPurify from 'dompurify';
 import { marked } from 'marked';
 import { LiveAudio } from './live-audio';
-import { Speaker } from './speaker';
-import { isEcho } from './speech-text';
 import { stripWakeWord } from './speech-segmenter';
 import { Voice, type VoiceState } from './voice';
 import { PROVIDERS, type HoverApi, type AppState, type LiveEvent, type ChatEvent, type ConnectionStatus, type ModelInfo, type PermissionStatus, type ProviderId, type TranscriptItem } from '../shared/types';
@@ -38,6 +36,13 @@ function icon(name: keyof typeof ICONS): SVGElement {
   tpl.innerHTML = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">${ICONS[name]}</svg>`;
   return tpl.content.firstChild as SVGElement;
 }
+/** Hover's mark: an orb floating above its shadow. Drawn the same way as the app icon (scripts/make-icons.mjs). */
+function mark(): SVGElement {
+  const tpl = document.createElement('template');
+  tpl.innerHTML =
+    '<svg class="mark" viewBox="0 0 32 32" aria-hidden="true"><defs><linearGradient id="mark-g" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#8f9dff"/><stop offset="0.55" stop-color="#6a5cf0"/><stop offset="1" stop-color="#a45cf0"/></linearGradient></defs><circle class="mark-orb" cx="16" cy="12.5" r="8.5" fill="url(#mark-g)"/><rect class="mark-shadow" x="8" y="25.5" width="16" height="3.4" rx="1.7" fill="currentColor" opacity="0.35"/></svg>';
+  return tpl.content.firstChild as SVGElement;
+}
 const ICONS = {
   plus: '<path d="M12 5v14M5 12h14"/>',
   gear: '<circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/>',
@@ -50,6 +55,8 @@ const ICONS = {
   live: '<circle cx="12" cy="12" r="3" fill="currentColor"/><path d="M6.3 6.3a8 8 0 0 0 0 11.4M17.7 6.3a8 8 0 0 1 0 11.4"/>',
   mic: '<rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3"/>',
   stop: '<rect x="7" y="7" width="10" height="10" rx="1.5" fill="currentColor"/>',
+  expand: '<path d="M15 3h6v6M9 21H3v-6M21 3l-7 7M3 21l7-7"/>',
+  collapse: '<path d="M4 14h6v6M20 10h-6V4M14 10l7-7M3 21l7-7"/>',
 };
 
 // ---------- state ----------
@@ -92,13 +99,81 @@ const root = document.getElementById('app')!;
 let chatEl: HTMLElement | null = null;
 let inputEl: HTMLTextAreaElement | null = null;
 
+/**
+ * Hover is a small bar at the top of the screen unless the full panel is needed:
+ * for settings, for choosing a model, or because the user prefers the panel.
+ */
+function mode(): 'bar' | 'panel' {
+  // A new user stays in the full window, with the getting-started steps, until their first message.
+  const starting = state.settings.showGuide && state.transcript.length === 0;
+  return state.settings.compact && state.settings.model && view === 'chat' && !menuOpen && !starting ? 'bar' : 'panel';
+}
+
 function render(): void {
   const focusInput = document.activeElement === inputEl;
-  const parts = [renderHeader(), view === 'settings' ? renderSettings() : renderChat(), view === 'chat' ? renderComposer() : null, menuOpen ? renderMenu() : null];
+  const bar = mode() === 'bar';
+  root.className = bar ? 'bar' : '';
+  const parts = bar ? [renderComposer(true), renderBarCard()] : [renderHeader(), view === 'settings' ? renderSettings() : renderChat(), view === 'chat' ? renderComposer(false) : null, menuOpen ? renderMenu() : null];
   root.replaceChildren(...parts.filter((p): p is HTMLElement => p !== null));
   if (view === 'chat' && focusInput) inputEl?.focus();
   updateListenPill();
   scrollToEnd(true);
+  syncLayout();
+}
+
+let sentLayout = '';
+/** Asks for a window that fits: the bar is only as tall as what it is showing. */
+function syncLayout(): void {
+  const bar = mode() === 'bar';
+  const height = bar ? Math.ceil(root.getBoundingClientRect().height) : 0;
+  const key = `${bar}:${height}`;
+  if (key === sentLayout) return;
+  sentLayout = key;
+  void api.layout(bar ? 'bar' : 'panel', height);
+}
+// A reply grows as it streams in; the window follows.
+new ResizeObserver(() => state && syncLayout()).observe(root);
+
+/** Transcript length when the user last closed the bar's reply card: nothing older is shown again. */
+let barHiddenUpTo = 0;
+
+/** Under the bar: the current request and what Hover did and said about it. Nothing when there is nothing to show. */
+function renderBarCard(): HTMLElement | null {
+  let from = state.transcript.length;
+  for (let i = state.transcript.length - 1; i >= 0; i--) {
+    if (state.transcript[i]!.kind === 'user') {
+      from = i;
+      break;
+    }
+    // Live mode and notices can produce replies with no typed request before them.
+    from = i;
+  }
+  from = Math.max(from, barHiddenUpTo);
+  const items = state.transcript.slice(from);
+  if (items.length === 0 && !state.busy) {
+    chatEl = null;
+    return null;
+  }
+  chatEl = h('main', { id: 'chat', class: 'card-view' });
+  for (const item of items) chatEl.append(renderItem(item));
+  if (state.busy) chatEl.append(thinkingRow());
+  const close = h(
+    'button',
+    {
+      class: 'icon-btn card-close',
+      id: 'card-close',
+      title: 'Close (the conversation is kept: open the full window to read it)',
+      'aria-label': 'Close reply',
+      onClick: () => {
+        barHiddenUpTo = state.transcript.length;
+        render();
+        inputEl?.focus();
+      },
+    },
+    icon('close'),
+  );
+  // While Hover is working the card may hold an action waiting for approval, so it cannot be closed.
+  return h('div', { class: 'card-wrap' }, chatEl, state.busy ? null : close);
 }
 
 function renderHeader(): HTMLElement {
@@ -115,7 +190,7 @@ function renderHeader(): HTMLElement {
   return h(
     'header',
     {},
-    h('div', { class: 'brand' }, h('span', { class: 'brand-dot' }), 'Hover'),
+    h('div', { class: 'brand' }, mark(), 'Hover'),
     h(
       'button',
       {
@@ -130,6 +205,7 @@ function renderHeader(): HTMLElement {
     h('div', { class: 'spacer' }),
     state.update ? h('button', { class: 'update-btn', id: 'update-btn', title: `Hover ${state.update.version} is available. You have ${state.version}.`, onClick: () => api.openExternal(state.update!.url) }, `Update to ${state.update.version}`) : null,
     h('button', { class: 'icon-btn', title: 'New chat', 'aria-label': 'New chat', onClick: () => api.newChat() }, icon('plus')),
+    state.settings.model ? h('button', { class: 'icon-btn', id: 'compact-btn', title: 'Shrink to the bar at the top of the screen', 'aria-label': 'Shrink to bar', onClick: () => setSetting({ compact: true }) }, icon('collapse')) : null,
     h('button', { class: 'icon-btn', id: 'settings-btn', title: 'Settings', 'aria-label': 'Settings', onClick: openSettings }, icon('gear')),
     h('button', { class: 'icon-btn', title: 'Hide (Esc)', 'aria-label': 'Hide', onClick: () => api.hide() }, icon('close')),
   );
@@ -254,7 +330,7 @@ function scrollToEnd(force = false): void {
   if (force || near) chatEl.scrollTop = chatEl.scrollHeight;
 }
 
-function renderComposer(): HTMLElement {
+function renderComposer(bar: boolean): HTMLElement {
   const s = state.settings;
   inputEl = h('textarea', {
     id: 'input',
@@ -274,7 +350,7 @@ function renderComposer(): HTMLElement {
     },
   });
   inputEl.value = draft;
-  const sendBtn = h('button', { class: `send${state.busy ? ' stop' : ''}`, id: 'send', title: state.busy ? 'Stop' : 'Send', 'aria-label': state.busy ? 'Stop' : 'Send', onClick: () => (speaker.stop(), state.busy ? api.stop() : submit()) }, icon(state.busy ? 'stop' : 'send'));
+  const sendBtn = h('button', { class: `send${state.busy ? ' stop' : ''}`, id: 'send', title: state.busy ? 'Stop' : 'Send', 'aria-label': state.busy ? 'Stop' : 'Send', onClick: () => (state.busy ? api.stop() : submit()) }, icon(state.busy ? 'stop' : 'send'));
   sendBtn.disabled = !state.busy && !draft.trim();
   const toggle = (id: string, label: string, title: string, on: boolean, ic: keyof typeof ICONS, onClick: () => void) =>
     h('button', { class: 'toggle', id, title, 'aria-pressed': String(on), onClick }, icon(ic), label);
@@ -284,17 +360,20 @@ function renderComposer(): HTMLElement {
     {},
     h(
       'div',
-      { class: 'composer' },
+      { class: `composer${state.busy ? ' busy' : ''}` },
+      bar ? h('button', { class: 'mark-btn', id: 'expand-btn', title: 'Open the full window: the whole conversation and the model menu', 'aria-label': 'Open the full window', onClick: () => setSetting({ compact: false }) }, mark()) : null,
       inputEl,
       h(
         'div',
         { class: 'composer-row' },
         toggle('toggle-screen', 'Screen', s.screenAccess ? 'Hover sees your screen with each message. Click to turn off.' : 'Let Hover see your screen with each message', s.screenAccess, 'eye', () => setSetting({ screenAccess: !s.screenAccess })),
         toggle('toggle-act', 'Act', s.actionsEnabled ? 'Hover can click and type in your apps, asking first. Click to turn off.' : 'Let Hover click and type in your apps (it asks first)', s.actionsEnabled, 'pointer', () => setSetting({ actionsEnabled: !s.actionsEnabled })),
-        toggle('toggle-live', state.live === 'connecting' ? 'Connecting…' : 'Live', liveActive() ? 'Live: Gemini hears your microphone and sees your screen continuously. Click to stop.' : 'Go live with Gemini: it hears you and sees your screen continuously, and answers by voice. Audio and screen are streamed to Google while this is on.', liveActive(), 'live', () => setLive(!liveActive())),
+        toggle('toggle-live', state.live === 'connecting' ? 'Connecting…' : 'Live', liveActive() ? 'Live: Gemini hears your microphone and sees your screen continuously. Click to stop.' : 'Go live with Gemini: it hears you and sees your screen continuously, and answers in text. Audio and screen are streamed to Google while this is on.', liveActive(), 'live', () => setLive(!liveActive())),
         liveActive() ? null : toggle('toggle-listen', LISTEN_TEXT[voiceState], 'Talk instead of typing. Hover keeps listening and sends what you say; speech is turned into text on this computer.', voiceState !== 'off' && voiceState !== 'error', 'mic', () => setListening(!state.settings.listening)),
         h('div', { class: 'spacer' }),
         sendBtn,
+        bar ? h('button', { class: 'icon-btn', title: 'New chat: forget this conversation', 'aria-label': 'New chat', onClick: () => api.newChat() }, icon('plus')) : null,
+        bar ? h('button', { class: 'icon-btn', id: 'settings-btn', title: 'Settings', 'aria-label': 'Settings', onClick: openSettings }, icon('gear')) : null,
       ),
       (() => {
         const note = h('div', { class: 'voice-note', id: 'voice-note' }, voiceError);
@@ -329,7 +408,8 @@ function submit(): void {
   draft = '';
   if (inputEl) inputEl.value = '';
   autosize();
-  speaker.stop();
+  // The first message ends the introduction: from now on Hover opens as the bar.
+  if (state.settings.showGuide) void api.updateSettings({ showGuide: false }).then((saved) => (state.settings = saved));
   void api.send(text);
 }
 
@@ -341,7 +421,6 @@ const LANGUAGES: [string, string][] = [
   ['ta', 'Tamil'], ['te', 'Telugu'], ['mr', 'Marathi'], ['gu', 'Gujarati'], ['pa', 'Punjabi'], ['ur', 'Urdu'],
 ];
 
-const speaker = new Speaker();
 let voiceState: VoiceState = 'off';
 /** Words recognised so far in the sentence being spoken, shown where the user would type. */
 let heardSoFar = '';
@@ -351,13 +430,10 @@ function showHeard(text: string): void {
   if (inputEl) inputEl.placeholder = text ? `“${text}”` : idlePlaceholder();
 }
 
-/** What a transcript asks for once the wake word and Hover's own voice are accounted for; null when it is not a request. */
+/** What a transcript asks for once the wake word is accounted for; null when it is not a request. */
 function spokenRequest(text: string): string | null {
   const request = state.settings.wakeWord ? stripWakeWord(text) : text;
-  if (!request) return null;
-  const stopWord = /^(stop|cancel|wait|quiet|never ?mind)[.!]?$/i.test(request);
-  if (speaker.speaking && !stopWord && isEcho(request, speaker.recent())) return null;
-  return request;
+  return request || null;
 }
 let voiceError = '';
 /** What was said to interrupt Hover, sent as soon as it has stopped. */
@@ -391,14 +467,7 @@ const voice = new Voice({
     let request: string | null = text;
     if (state.settings.wakeWord) request = stripWakeWord(text);
     if (!request) return;
-    // Hover's own voice coming back through the speakers is not a request.
     const stopWord = /^(stop|cancel|wait|quiet|never ?mind)[.!]?$/i.test(request);
-    if (speaker.speaking && !stopWord && isEcho(request, speaker.recent())) return;
-    const wasTalking = speaker.speaking;
-    // The user is talking: stop talking over them.
-    speaker.stop();
-    // "Stop" said over a finished reply only silences it.
-    if (stopWord && !state.busy && wasTalking) return;
     if (state.busy) {
       // Speaking while Hover is working interrupts it: the work in progress is dropped
       // and what was just said is handled instead, as soon as the stop has taken effect.
@@ -485,8 +554,6 @@ async function setLive(on: boolean): Promise<void> {
 }
 
 async function onLiveEvent(e: LiveEvent): Promise<void> {
-  if (e.type === 'audio') return liveAudio.play(e.data, e.rate);
-  if (e.type === 'interrupted') return liveAudio.flush();
   const was = state.live;
   state.live = e.state;
   if (e.state === 'error') liveError = e.message ?? 'Live mode stopped.';
@@ -792,21 +859,11 @@ function renderSettings(): HTMLElement {
         h('span', {}, h('strong', {}, 'Plan while I speak'), h('small', {}, 'Shows your words as you say them (English) and, when you pause, lets the model start on the request before Hover is sure you have finished. If you carry on talking, that start is thrown away, which uses a little extra of your model quota.')),
       ),
       h(
-        'label',
-        { class: 'check' },
-        (() => {
-          const box = h('input', { type: 'checkbox', id: 'speak-replies', onChange: () => (box.checked ? speaker.warmUp() : speaker.stop(), void setSetting({ speakReplies: box.checked })) });
-          box.checked = s.speakReplies;
-          return box;
-        })(),
-        h('span', {}, h('strong', {}, 'Speak replies aloud'), h('small', {}, 'A natural voice generated on this computer (English; other languages use the system voice). Nothing is sent anywhere. Esc, Stop, typing or speaking makes it stop talking.')),
-      ),
-      h(
         'div',
         { class: 'row' },
         h('span', {}, 'I speak'),
         (() => {
-          const select = h('select', { id: 'voice-language', onChange: () => (voice.setLanguage(select.value), (speaker.language = select.value), void setSetting({ voiceLanguage: select.value })) });
+          const select = h('select', { id: 'voice-language', onChange: () => (voice.setLanguage(select.value), void setSetting({ voiceLanguage: select.value })) });
           for (const [code, name] of LANGUAGES) select.append(h('option', { value: code }, name));
           select.value = s.voiceLanguage;
           return select;
@@ -917,7 +974,7 @@ function scheduleAssistantRender(id: string): void {
 function onChatEvent(e: ChatEvent): void {
   switch (e.type) {
     case 'reset':
-      speaker.stop();
+      barHiddenUpTo = 0;
       state.transcript = [];
       state.busy = false;
       render();
@@ -926,16 +983,13 @@ function onChatEvent(e: ChatEvent): void {
     case 'busy':
       state.busy = e.busy;
       if (view === 'chat') render();
-      if (!e.busy) {
-        speaker.flush();
-        flushSpoken();
-      }
+      if (!e.busy) flushSpoken();
       return;
     case 'item': {
       const wasEmpty = state.transcript.length === 0;
       state.transcript.push(e.item);
       if (view !== 'chat') return;
-      if (wasEmpty || !chatEl) return render();
+      if (wasEmpty || !chatEl || (mode() === 'bar' && e.item.kind === 'user')) return render();
       chatEl.querySelector('#thinking')?.remove();
       chatEl.append(renderItem(e.item));
       if (state.busy) chatEl.append(thinkingRow());
@@ -946,8 +1000,6 @@ function onChatEvent(e: ChatEvent): void {
       const item = state.transcript.find((i) => i.id === e.id);
       if (item?.kind === 'assistant') {
         item.text += e.delta;
-        // Live mode has its own voice.
-        if (state.settings.speakReplies && state.live !== 'on') speaker.feed(e.id, e.delta);
         if (view === 'chat') scheduleAssistantRender(e.id);
       }
       return;
@@ -973,7 +1025,6 @@ function onChatEvent(e: ChatEvent): void {
 
 document.addEventListener('keydown', (e) => {
   if (e.key !== 'Escape') return;
-  speaker.stop();
   if (menuOpen) {
     menuOpen = false;
     render();
@@ -1009,8 +1060,6 @@ async function init(): Promise<void> {
   api.onShown(() => {
     if (view === 'chat') inputEl?.focus();
   });
-  speaker.language = state.settings.voiceLanguage;
-  if (state.settings.speakReplies) speaker.warmUp();
   api.onLive((e) => void onLiveEvent(e));
   api.onUpdate((found) => {
     state.update = found;

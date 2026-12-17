@@ -56,7 +56,8 @@ header {
 }
 header button, header .no-drag { -webkit-app-region: no-drag; }
 .brand { font-weight: 650; letter-spacing: 0.2px; display: flex; align-items: center; gap: 7px; }
-.brand-dot { width: 9px; height: 9px; border-radius: 50%; background: linear-gradient(135deg, #9db4ff, #6f8cff 60%, #b58cff); }
+.mark { width: 20px; height: 20px; flex: none; color: var(--text); }
+.brand .mark { width: 18px; height: 18px; }
 .spacer { flex: 1; }
 .icon-btn {
   width: 28px; height: 28px; display: grid; place-items: center;
@@ -195,3 +196,29 @@ footer { border-top: 1px solid var(--border); padding: 10px; }
 .examples { display: flex; flex-direction: column; gap: 6px; margin: 0 0 4px; }
 .example { font: inherit; font-size: 12.5px; text-align: left; color: var(--text); background: none; border: 1px dashed var(--border); border-radius: 10px; padding: 7px 10px; cursor: pointer; }
 .example:hover { background: var(--bg-hover); }
+
+/* The compact bar: a pill at the top of the screen, with the current reply on a card under it. */
+#app.bar { bottom: auto; background: transparent; border: 0; border-radius: 0; overflow: visible; padding: 4px 10px 12px; gap: 8px; }
+.bar footer { border: 0; padding: 0; }
+.bar .composer { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; padding: 5px 6px 5px 6px; border-radius: 22px; background: var(--bg); box-shadow: 0 4px 16px rgba(0, 0, 0, 0.28); -webkit-app-region: drag; }
+.bar .composer textarea, .bar .composer button { -webkit-app-region: no-drag; }
+.bar .composer textarea { flex: 1; width: auto; min-width: 120px; max-height: 96px; }
+.bar .composer-row { margin: 0; gap: 4px; }
+.bar .composer-row .spacer { display: none; }
+/* In the bar the switches are icons; their names are in the tooltips. */
+.bar .toggle { font-size: 0; gap: 0; padding: 6px; }
+.bar .toggle svg { width: 14px; height: 14px; }
+.bar .voice-note { flex-basis: 100%; padding: 0 8px 2px; }
+.mark-btn { width: 32px; height: 32px; flex: none; display: grid; place-items: center; border: 0; border-radius: 50%; background: none; }
+.mark-btn:hover { background: var(--bg-hover); }
+.mark-btn .mark { width: 22px; height: 22px; }
+/* Working: the orb bobs over its shadow. */
+.composer.busy .mark-orb { animation: bob 1.1s ease-in-out infinite; }
+.composer.busy .mark-shadow { animation: shade 1.1s ease-in-out infinite; transform-origin: 16px 27px; }
+@keyframes bob { 50% { transform: translateY(-2.5px); } }
+@keyframes shade { 50% { transform: scaleX(0.72); opacity: 0.2; } }
+@media (prefers-reduced-motion: reduce) { .composer.busy .mark-orb, .composer.busy .mark-shadow { animation: none; } }
+.card-wrap { position: relative; display: flex; flex-direction: column; background: var(--bg); border: 1px solid var(--border); border-radius: 16px; box-shadow: 0 6px 20px rgba(0, 0, 0, 0.28); overflow: hidden; }
+.bar main.card-view { flex: none; max-height: 400px; padding: 12px 34px 12px 14px; }
+.card-close { position: absolute; top: 6px; right: 6px; width: 24px; height: 24px; }
+.card-close svg { width: 13px; height: 13px; }

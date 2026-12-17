@@ -4,16 +4,19 @@
 
 **An open-source, Sky-style AI assistant for Windows, macOS and Linux that works with the model you already pay for.**
 
-Hover floats over whatever app you are using. It can see your screen when you allow it, act in your apps when you allow that too, and you can simply talk to it. It is inspired by OpenAI's Sky for Mac and by the speed ideas behind Skydive, built independently, for every desktop and for any Claude, GPT or Gemini model.
+Hover is a small bar at the top of your screen, over whatever app you are using. It can see your screen when you allow it, act in your apps when you allow that too, and you can simply talk to it. It is inspired by OpenAI's Sky for Mac and by the speed ideas behind Skydive, built independently, for every desktop and for any Claude, GPT or Gemini model.
 
 > Hover is an independent project. It is not made by, affiliated with or endorsed by OpenAI. "Sky" and "Skydive" are named here only to say what Hover is an alternative to.
 
 <p align="center">
-  <img src="docs/screenshots/getting-started.png" width="270" alt="Hover's first screen: three getting-started steps and example requests" />
-  <img src="docs/screenshots/approval.png" width="270" alt="Hover asking for approval before a click" />
-  <img src="docs/screenshots/settings.png" width="270" alt="Hover's settings: connect Claude, GPT or Gemini" />
+  <img src="docs/screenshots/bar.png" width="580" alt="Hover as a bar at the top of the screen, with a reply on a card under it" />
 </p>
-<p align="center"><sub>The real interface, captured by the automated test run. The replies in the middle picture come from the scripted stand-in model the tests use, not from a real one.</sub></p>
+<p align="center">
+  <img src="docs/screenshots/getting-started.png" width="270" alt="The full window on first run: three getting-started steps and example requests" />
+  <img src="docs/screenshots/approval.png" width="270" alt="Hover asking for approval before a click" />
+  <img src="docs/screenshots/settings.png" width="270" alt="Settings: connect Claude, GPT or Gemini" />
+</p>
+<p align="center"><sub>The real interface, captured by the automated test run. The replies shown come from the scripted stand-in model the tests use, not from a real one.</sub></p>
 
 ## Why Hover
 
@@ -21,8 +24,8 @@ Hover floats over whatever app you are using. It can see your screen when you al
 | --- | --- |
 | A Sky-like assistant on **Windows or Linux**, not only on a Mac | One app for Windows, macOS and Linux |
 | To use **your own model and account** | Claude, GPT and Gemini: sign in with ChatGPT, or use an API key for any of the three. Switch model mid-chat |
-| To **talk instead of type** | Always-listening voice with speech recognised on your computer; replies spoken in a natural on-device voice |
-| An assistant that **watches the screen continuously** | Live mode with Gemini: it hears you and sees your screen in real time and answers by voice |
+| To **talk instead of type** | Always-listening voice with speech recognised on your computer; replies shown as text under the bar |
+| An assistant that **watches the screen continuously** | Live mode with Gemini: it hears you and sees your screen in real time and answers in text |
 | It to **do the work**, not explain it | Clicks, types, scrolls, presses shortcuts and opens apps and links, on any monitor |
 | To **stay in control** | Screen and Act are off until you switch them on; every action asks first |
 | To **know where your data goes** | No Hover server. Screenshots go only to the model provider you chose; microphone audio stays on your computer outside Live mode |
@@ -36,7 +39,7 @@ The slow part of a desktop assistant is waiting: for you to finish speaking, for
 - **Simple commands skip the model.** "Scroll down", "undo", "go back", "new tab" and similar run the moment you approve them.
 - **Brief thinking by default.** Gemini and GPT models are asked to reason briefly on each step; turn **Fast replies** off for harder tasks.
 - **Several steps per turn.** The model is told to batch predictable steps and gets one screenshot of the result, instead of one round trip per click.
-- **Speaking interrupts.** Talk while Hover is working or speaking and it stops and listens.
+- **Speaking interrupts.** Talk while Hover is working and it stops and listens.
 
 In automated tests the draft reaches the model roughly half a second before the finished request would have. Speed with real models on a real desk has not been benchmarked yet; see [Status](#status) for exactly what is and is not verified.
 
@@ -53,7 +56,8 @@ In automated tests the draft reaches the model roughly half a second before the 
 - **Sees the screen only when you say so.** Turn on **Screen** and each message carries a screenshot of the display you are working on. Off by default.
 - **Acts in your apps, with your approval.** Turn on **Act** and the model can click, type, press shortcuts, scroll, and open apps and links. Each action shows an approval card first. Off by default.
 - **Any model, your account.** Pick any model your account can use from Anthropic, OpenAI or Google. The model list is fetched live, and you can type any model ID.
-- **Voice in, voice out.** **Listen** keeps the microphone open; an optional "Hover" wake word ignores everything else. Replies are read aloud.
+- **Voice in, text out.** **Listen** keeps the microphone open; an optional "Hover" wake word ignores everything else. Hover never talks back: replies are text.
+- **Out of the way.** A slim bar at the top centre of the screen. A reply appears on a small card under it and can be closed; the full window with the whole conversation, the model menu and settings is one click away.
 - **Live mode.** Gemini hears you and watches your screen continuously.
 
 ## Is this Skydive?
@@ -142,9 +146,9 @@ API keys are billed per use by the provider, separately from any chat subscripti
 ## Using it
 
 - **Talk instead of typing:** turn on **Listen** (the pill under the message box, or the tray menu). Hover then keeps listening, also after a restart and while hidden. Say what you want and pause; about a second of silence sends it. Speaking while Hover is working interrupts it: it drops what it was doing and handles what you just said ("stop" alone just stops it). In Settings → Voice you can choose your language (English by default) and require the word "Hover" first, which is worth turning on if other people talk nearby.
-- **Live (Gemini):** click **Live** to have Gemini hear you and watch your screen continuously and answer by voice. It needs a Gemini API key. Just talk; talk over it to interrupt. Turn on Act to let it click and type (it still asks first; "Allow all in this chat" removes the pause). Switch Screen off to make it voice-only. It uses Gemini whichever model is selected in the header.
-- **Spoken replies:** Hover reads its replies aloud, sentence by sentence as they arrive (code is skipped). `Esc`, the Stop button, typing a new message, or saying "stop" silences it. Switch it off in Settings → Voice.
-- `Enter` sends, `Shift+Enter` adds a line, `Esc` hides the panel.
+- **Live (Gemini):** click **Live** to have Gemini hear you and watch your screen continuously. Its replies are shown as text; Hover does not play the speech the Live API produces. It needs a Gemini API key. Just talk. Turn on Act to let it click and type (it still asks first; "Allow all in this chat" removes the pause). Switch Screen off to make it voice-only. It uses Gemini whichever model is selected in the header.
+- **The bar and the full window:** Hover opens as a bar at the top centre of the screen. Click the Hover mark at its left to open the full window (whole conversation, model menu); the shrink button in the full window's header goes back to the bar. The gear opens Settings, **+** starts a new chat, and the bar can be dragged.
+- `Enter` sends, `Shift+Enter` adds a line, `Esc` hides Hover.
 - The model button in the header switches model at any time. Switching between providers mid-chat carries the conversation over as text.
 - With Screen on, "this", "here" and "that error" refer to what is on your screen.
 - With Screen and Act on, ask for an outcome ("rename this file to notes.md", "reply to this email saying I'll be late") and approve the steps.
@@ -199,7 +203,7 @@ Acting uses one provider-neutral set of tools (`click`, `type_text`, `press_keys
 - One display is captured at a time. On Windows it is the one holding the app you are working in; on macOS and Linux, the one the pointer is on. With several displays the model is told which one it sees (numbered from the left) and can ask for another; its clicks go to the display it last looked at.
 - No drag-and-drop, and no reading of app contents other than by screenshot.
 - Installers are unsigned. macOS and Windows will warn on first launch, and on macOS the screen and accessibility permissions have to be granted again after each new build, because the system ties them to the app's signature.
-- Voice: replies are read aloud by a neural voice that runs on your computer ([Piper](https://github.com/rhasspy/piper), US English, trained on the public-domain LJ Speech recordings). It is clearly better than the voices built into Windows but not as lifelike as the best cloud voices. It is English only: other languages fall back to the system voice. Turn speech off in Settings → Voice. With speakers (not headphones), Hover has to tell its own voice from yours by the words it hears, so talking over it while it speaks is less reliable than interrupting it while it works; saying "stop" always silences it. Anything it hears is sent unless the "Hover" wake word is on, so a conversation in the room or a video playing aloud becomes messages. Speech recognition uses the small Whisper "base" model, which is fast on a laptop CPU but less accurate than cloud dictation, especially outside English. The speech models add about 170 MB to the app.
+- Hover does not speak. Live mode still receives Gemini's reply as speech, because that is the only form the Live API offers, and shows its transcript; the audio itself is discarded, so the text can lag the model slightly and you pay for audio output you do not hear.
 - Live mode sends at most one screen frame per second (the Live API's limit), so it sees changes with up to a second's delay; it is not true video. Hover picks the newest live model your key lists. Each frame and second of audio counts against your Gemini quota, so the free tier can run out during long sessions.
 - Hover cannot type into or click in apps that run as administrator on Windows (Windows blocks it); it now reports this instead of saying "done". A model can still claim something worked when it did not: the action cards in the chat ("Type … Done · Sent to: Notepad") are the record of what really ran.
 - Hover tells you about new versions but does not install them; you download and run the new installer yourself.
@@ -212,7 +216,7 @@ Bug reports and pull requests are welcome: see [CONTRIBUTING.md](CONTRIBUTING.md
 
 Hover's own code is released under the [MIT licence](LICENSE).
 
-The installers also bundle speech models that keep their own licences: [Whisper base](https://huggingface.co/onnx-community/whisper-base), [Moonshine base](https://huggingface.co/onnx-community/moonshine-base-ONNX) and [Silero VAD](https://huggingface.co/onnx-community/silero-vad) (see each model page), and a [Piper voice](https://huggingface.co/rhasspy/piper-voices) trained on the public-domain LJ Speech recordings. They are downloaded by `npm run models` and are not stored in this repository.
+The installers also bundle speech models that keep their own licences: [Whisper base](https://huggingface.co/onnx-community/whisper-base), [Moonshine base](https://huggingface.co/onnx-community/moonshine-base-ONNX) and [Silero VAD](https://huggingface.co/onnx-community/silero-vad) (see each model page). They are downloaded by `npm run models` and are not stored in this repository.
 
 ## Still open
 

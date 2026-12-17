@@ -1,7 +1,7 @@
 // Live mode: the microphone and the screen are streamed to Gemini's Live API
 // over one connection, so the model hears and sees continuously instead of
 // waiting for a transcribed sentence and a screenshot each turn. Replies come
-// back as speech (with a transcript), and actions as function calls that go
+// back as speech with a transcript; only the transcript is shown, and actions as function calls that go
 // through the same validation and approval as everywhere else.
 import crypto from 'node:crypto';
 import { GoogleGenAI, type LiveServerMessage, Modality, type Session } from '@google/genai';
@@ -48,7 +48,7 @@ export function rankLiveModels(ids: string[]): string[] {
 
 export function livePrompt(platform: NodeJS.Platform, opts: { screen: boolean; actions: boolean }): string {
   const lines = [
-    `You are Hover, a voice assistant on the user's ${PLATFORM_NAMES[platform] ?? platform} computer. You hear the user live. Keep spoken replies very short: one or two sentences, no lists, no preamble.`,
+    `You are Hover, an assistant on the user's ${PLATFORM_NAMES[platform] ?? platform} computer. You hear the user live. The user reads your reply as text on screen and does not hear you. Keep replies very short: one or two sentences, no lists, no preamble.`,
     'Only respond to speech that is addressed to you. Stay silent for background conversation, people talking to each other, or audio from videos.',
   ];
   if (opts.screen) {
@@ -294,10 +294,7 @@ export class LiveSession {
     const content = message.serverContent;
     if (content) {
       if (content.inputTranscription?.text) this.heard += content.inputTranscription.text;
-      for (const part of content.modelTurn?.parts ?? []) {
-        const rate = Number(/rate=(\d+)/.exec(part.inlineData?.mimeType ?? '')?.[1] ?? 24000);
-        if (part.inlineData?.data && part.inlineData.mimeType?.startsWith('audio/')) this.deps.emit({ type: 'audio', data: part.inlineData.data, rate });
-      }
+      // The Live API answers in speech. Hover does not play it: the reply is shown as text, from the transcript below.
       const said = content.outputTranscription?.text;
       if (said) {
         this.flushHeard();
@@ -308,7 +305,6 @@ export class LiveSession {
         this.deps.agent.appendText(this.replyId, said);
       }
       if (content.interrupted) {
-        this.deps.emit({ type: 'interrupted' });
         this.replyId = null;
       }
       if (content.turnComplete) {
