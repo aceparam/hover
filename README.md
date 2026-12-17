@@ -1,6 +1,6 @@
 # Hover
 
-**A Sky-style AI assistant for Windows, macOS and Linux that works with the model you already pay for.**
+**An open-source, Sky-style AI assistant for Windows, macOS and Linux that works with the model you already pay for.**
 
 Hover floats over whatever app you are using. It can see your screen when you allow it, act in your apps when you allow that too, and you can simply talk to it. It is inspired by OpenAI's Sky for Mac and by the speed ideas behind Skydive, built independently, for every desktop and for any Claude, GPT or Gemini model.
 
@@ -181,12 +181,14 @@ Acting uses one provider-neutral set of tools (`click`, `type_text`, `press_keys
 - Hover cannot type into or click in apps that run as administrator on Windows (Windows blocks it); it now reports this instead of saying "done". A model can still claim something worked when it did not: the action cards in the chat ("Type … Done · Sent to: Notepad") are the record of what really ran.
 - No auto-update.
 
-## Decisions left to the owner
+## Licence
 
-These were deliberately not made during the initial build:
+Hover's own code is released under the [MIT licence](LICENSE).
 
-- **Making the repository public**, and with it whether Hover is open source. This also bears on Sign in with ChatGPT, above.
-- **The licence.** There is no licence file yet, so all rights are reserved by default.
+The installers also bundle speech models that keep their own licences: [Whisper base](https://huggingface.co/onnx-community/whisper-base), [Moonshine base](https://huggingface.co/onnx-community/moonshine-base-ONNX) and [Silero VAD](https://huggingface.co/onnx-community/silero-vad) (see each model page), and a [Piper voice](https://huggingface.co/rhasspy/piper-voices) trained on the public-domain LJ Speech recordings. They are downloaded by `npm run models` and are not stored in this repository.
+
+## Still open
+
 - **Code signing and notarization** (an Apple Developer ID and a Windows certificate are paid). Needed for installers that open without warnings and keep their permissions across updates.
 - **A domain or website**, and anything else that costs money.
 - **Publishing releases.**
