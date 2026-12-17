@@ -38,6 +38,12 @@ The layout of the source is described in the [README](README.md#layout).
 - Anything that touches clicking, typing or focus should be checked with `npm run e2e` on the system it affects.
 - Say plainly what you could not test (a system you do not have, a provider you have no account for).
 
+## What happens to a pull request
+
+1. **CI** runs on every pull request, from forks too: type check, unit tests, and the end-to-end run on Linux and Windows at normal and high-DPI scaling. Both jobs (`test` and `windows`) must pass before merging. A first-time contributor's run waits for a maintainer to approve it.
+2. **The AI reviewer** comments (see below).
+3. **A maintainer** reviews and merges. Changes reach `main` only through pull requests; force pushes and deleting `main` are blocked. The rules are in `.github/rulesets/protect-main.json`.
+
 ## How pull requests are reviewed
 
 Maintainers review with the help of an AI reviewer defined in this repository (`.claude/agents/pr-reviewer.md`). It posts one comment on the pull request: straight away for branches of this repository, and for forks once a maintainer has added the `ai-review` label. It reads the diff without running your code and checks the safety rules below, supply-chain changes (dependencies, workflows, model downloads), correctness and tests. A maintainer makes the decision; the reviewer only reports. You can read its checklist to see what will be looked at.
