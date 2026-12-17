@@ -66,7 +66,7 @@ jobs:
           npm run e2e
         env:
           HOVER_E2E_SHOTS: e2e-shots
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         if: always()
         # Screenshots are a debugging aid: a full artifact quota must not fail the build.
         continue-on-error: true
