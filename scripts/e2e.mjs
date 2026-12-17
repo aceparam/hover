@@ -177,6 +177,43 @@ $f.Controls.Add($t)
     } finally {
       term.kill();
     }
+
+    // Pointing accuracy, end to end: the stand-in model is given only the screenshot, finds a small
+    // green square in it and clicks where it sees it. The square's own window reports how far off the click was.
+    {
+      const report = path.join(tmp, 'target-click.txt');
+      const targetDir = path.join(tmp, 'target-app');
+      fs.mkdirSync(targetDir, { recursive: true });
+      fs.writeFileSync(path.join(targetDir, 'package.json'), JSON.stringify({ name: 'hover-test-target', main: 'main.js' }));
+      fs.writeFileSync(
+        path.join(targetDir, 'main.js'),
+        `const { app, BrowserWindow } = require('electron');
+const fs = require('fs');
+app.setPath('userData', ${JSON.stringify(path.join(tmp, 'target-data'))});
+app.whenReady().then(() => {
+  const w = new BrowserWindow({ x: 43, y: 157, width: 150, height: 150, frame: false, alwaysOnTop: true, skipTaskbar: true, backgroundColor: '#000000' });
+  w.setAlwaysOnTop(true, 'screen-saver');
+  w.webContents.on('page-title-updated', (e, title) => { if (title.startsWith('click ')) fs.writeFileSync(${JSON.stringify(report)}, title); });
+  w.loadURL('data:text/html,' + encodeURIComponent('<body style="margin:0;background:#000;overflow:hidden"><div id="t" style="position:absolute;left:77px;top:63px;width:28px;height:28px;background:#00ff00"></div><script>addEventListener("mousedown",e=>{document.title="click "+(e.clientX-91)+" "+(e.clientY-77)})</script></body>'));
+  w.webContents.once('did-finish-load', () => fs.writeFileSync(${JSON.stringify(report + '.ready')}, 'ready'));
+});`,
+      );
+      const target = spawn(require('electron'), [targetDir, '--no-sandbox', ...(process.env.HOVER_E2E_SCALE ? [`--force-device-scale-factor=${process.env.HOVER_E2E_SCALE}`] : [])], { stdio: 'ignore' });
+      try {
+        await waitFor(() => fs.existsSync(`${report}.ready`), 'the click target to open');
+        await new Promise((r) => setTimeout(r, 800));
+        await send('click the green square');
+        await lastAssistant().filter({ hasText: /Clicked it\.|cannot see|Not done/ }).waitFor({ timeout: 60_000 });
+        const said = await lastAssistant().innerText();
+        assert.match(said, /Clicked it\./, `the stand-in model said: ${said}`);
+        await waitFor(() => fs.existsSync(report), `the target to be clicked (the model said: ${said})`);
+        const [, dx, dy] = fs.readFileSync(report, 'utf8').split(' ').map(Number);
+        assert.ok(Math.abs(dx) <= 5 && Math.abs(dy) <= 5, `the click landed ${dx},${dy} px from the centre of the square; ${said}`);
+        step(`a target found by looking at the screenshot is clicked within ${Math.max(Math.abs(dx), Math.abs(dy))} px of its centre (${said.replace(/ Clicked it\./, '')})`);
+      } finally {
+        target.kill();
+      }
+    }
   }
 
   if (process.platform === 'win32') {

@@ -2,14 +2,44 @@
 // unpackaged build). It lets the whole app — window, IPC, agent loop, approvals,
 // real screen capture and real input control — run without any account.
 
+import { nativeImage } from 'electron';
 import type { ModelInfo } from '../../shared/types';
 import type { ChatSession, ImageData, Provider, SeedMessage, StepOptions, StepResult, ToolResult } from './types';
+
+/**
+ * Looks at a screenshot the way a model does, knowing nothing but the picture:
+ * finds the pure-green patch in it and gives its centre in the picture's own
+ * pixels. If Hover's idea of the picture's size or place differs from the
+ * picture it actually sent, a click computed from this lands in the wrong spot.
+ */
+function findGreen(image: ImageData): { x: number; y: number; width: number; height: number } | null {
+  const picture = nativeImage.createFromBuffer(Buffer.from(image.base64, 'base64'));
+  const { width, height } = picture.getSize();
+  const pixels = picture.toBitmap();
+  if (pixels.length !== width * height * 4) return null;
+  let n = 0;
+  let sx = 0;
+  let sy = 0;
+  for (let y = 0; y < height; y++) {
+    for (let x = 0; x < width; x++) {
+      const i = (y * width + x) * 4;
+      // Green is the middle channel whether the bitmap is BGRA or RGBA.
+      if (pixels[i + 1]! > 200 && pixels[i]! < 70 && pixels[i + 2]! < 70) {
+        n++;
+        sx += x;
+        sy += y;
+      }
+    }
+  }
+  return n >= 20 ? { x: Math.round(sx / n), y: Math.round(sy / n), width, height } : null;
+}
 
 class FakeSession implements ChatSession {
   readonly provider = 'openai' as const;
   private lastUser = '';
   private results: ToolResult[] | null = null;
   private sawImage = false;
+  private image: ImageData | undefined;
   private phase = 0;
 
   constructor(public model: string) {}
@@ -18,6 +48,7 @@ class FakeSession implements ChatSession {
     // Hover appends a bracketed note about the screenshot; the scripts match on what the user wrote.
     this.lastUser = text.replace(/\n\n\[Hover: [^\]]*\]$/, "");
     this.sawImage = Boolean(image);
+    this.image = image;
     this.results = null;
     this.phase = 0;
   }
@@ -44,6 +75,20 @@ class FakeSession implements ChatSession {
     if (justType && opts.tools.some((t) => t.name === 'type_text')) {
       if (this.phase++ === 0) return { stop: 'tools', toolCalls: [{ id: 'j1', name: 'type_text', input: { text: justType[1] } }] };
       await say(this.results?.map((r) => (r.isError ? `Failed: ${r.text}` : r.text)).join(' ') ?? '');
+      return { stop: 'end', toolCalls: [] };
+    }
+    // Finds a target by looking at the screenshot, as a real model must, then clicks it.
+    if (this.lastUser === 'click the green square' && opts.tools.some((t) => t.name === 'click')) {
+      if (this.phase++ === 0) {
+        const spot = this.image ? findGreen(this.image) : null;
+        if (!spot) {
+          await say('I cannot see a green square in the screenshot.');
+          return { stop: 'end', toolCalls: [] };
+        }
+        await say(`Green square at (${spot.x}, ${spot.y}) in a ${spot.width}x${spot.height} picture. `);
+        return { stop: 'tools', toolCalls: [{ id: 'g1', name: 'click', input: { x: spot.x, y: spot.y } }] };
+      }
+      await say(this.results?.some((r) => r.isError) ? `Not done: ${this.results.map((r) => r.text).join(' ')}` : 'Clicked it.');
       return { stop: 'end', toolCalls: [] };
     }
     const typeMatch = /^type (.+) at (\d+),(\d+)$/.exec(this.lastUser);
