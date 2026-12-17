@@ -1,0 +1,52 @@
+# Contributing to Hover
+
+Thanks for helping. Hover is young, so bug reports from real desks are as valuable as code.
+
+## Reporting a problem
+
+Open an issue and include:
+
+- your system (Windows 11, macOS 15, Ubuntu 24.04 on X11, ...), display scaling and number of monitors
+- the model you were using (for example `gemini-2.5-flash`)
+- what you asked, what Hover did, and what you expected
+- for a wrong click or wrong window: the action's "In:" or "Sent to:" line from the chat
+
+Do not paste API keys, and check screenshots for anything private before attaching them.
+
+Security problems go through [SECURITY.md](SECURITY.md), not public issues.
+
+## Working on the code
+
+You need Node.js 22 or newer.
+
+```bash
+npm install
+npm start          # build and run
+npm test           # unit tests
+npm run typecheck
+npm run e2e        # launches the real app and drives it (see below)
+```
+
+`npm run e2e` needs Playwright (`npm install --no-save playwright`). On Linux it also needs an X11 display, `xdotool` and `xterm`; without a screen, run it under `xvfb-run -a -s "-screen 0 1280x800x24"`. It uses a scripted stand-in model, so no API key is needed.
+
+The layout of the source is described in the [README](README.md#layout).
+
+## Pull requests
+
+- Keep a pull request to one change, and say what it does and how you checked it.
+- Add or update tests for behaviour you change. `npm test`, `npm run typecheck` and the CI run must pass.
+- Anything that touches clicking, typing or focus should be checked with `npm run e2e` on the system it affects.
+- Say plainly what you could not test (a system you do not have, a provider you have no account for).
+
+## Things that will not be merged
+
+Hover can see a screen and control a computer, so some lines are fixed:
+
+- Screen and Act stay off until the user switches them on, and actions keep their approval step.
+- No telemetry, analytics or Hover-run server. Data goes only to the model provider the user chose.
+- No credentials in the repository, in logs or in test fixtures.
+- Model output is never trusted: tool inputs stay validated, and text typed into apps is always passed as data.
+
+## Licence
+
+By contributing you agree that your contribution is released under the [MIT licence](LICENSE).

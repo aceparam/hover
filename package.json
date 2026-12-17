@@ -40,6 +40,7 @@
     "ws": "^8.23.2"
   },
   "build": {
+    "artifactName": "Hover-${version}-${os}-${arch}.${ext}",
     "appId": "io.github.aceparam.hover",
     "productName": "Hover",
     "directories": {

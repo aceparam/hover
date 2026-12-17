@@ -1,5 +1,7 @@
 # Hover
 
+[![CI](https://github.com/aceparam/hover/actions/workflows/ci.yml/badge.svg)](https://github.com/aceparam/hover/actions/workflows/ci.yml) [![Licence: MIT](https://img.shields.io/badge/licence-MIT-blue.svg)](LICENSE) [![Latest release](https://img.shields.io/github/v/release/aceparam/hover?include_prereleases)](https://github.com/aceparam/hover/releases)
+
 **An open-source, Sky-style AI assistant for Windows, macOS and Linux that works with the model you already pay for.**
 
 Hover floats over whatever app you are using. It can see your screen when you allow it, act in your apps when you allow that too, and you can simply talk to it. It is inspired by OpenAI's Sky for Mac and by the speed ideas behind Skydive, built independently, for every desktop and for any Claude, GPT or Gemini model.
@@ -67,7 +69,19 @@ Hover is an early build (0.1.0).
 | Live mode (Gemini) | Built from Google's Live API documentation and tested end to end in CI against a local stand-in for that service: real microphone audio and real screen frames are streamed, replies are shown and played, tool calls run with approval. **Not yet run against Google's real service**, so the model choice, how well it points at things on screen, and session length are unverified. |
 | Installers | Unsigned. They build for all three systems in the Package workflow. The Windows installer has been installed and used on a Windows PC; the macOS and Linux packages have not been installed yet. |
 
-## Run it
+## Install
+
+Download the installer for your system from the [latest release](https://github.com/aceparam/hover/releases/latest):
+
+| System | File | First run |
+| --- | --- | --- |
+| Windows 10/11 | `Hover-<version>-win-x64.exe` | The installers are not code-signed yet, so SmartScreen shows "Windows protected your PC": choose **More info → Run anyway**. |
+| macOS | `Hover-<version>-mac-<arch>.dmg` | Not yet tried on real hardware. Because it is unsigned, open it the first time with right-click → **Open**, or allow it under System Settings → Privacy & Security. |
+| Linux (X11) | `Hover-<version>-linux-<arch>.AppImage` | `chmod +x` the file, then run it. Not yet installed on a real desktop. |
+
+Each release lists SHA-256 checksums in `SHA256SUMS.txt`; compare them if you want to be sure the download is intact.
+
+## Run from source
 
 Requires Node.js 22 or newer.
 
@@ -181,6 +195,10 @@ Acting uses one provider-neutral set of tools (`click`, `type_text`, `press_keys
 - Hover cannot type into or click in apps that run as administrator on Windows (Windows blocks it); it now reports this instead of saying "done". A model can still claim something worked when it did not: the action cards in the chat ("Type … Done · Sent to: Notepad") are the record of what really ran.
 - No auto-update.
 
+## Contributing
+
+Bug reports and pull requests are welcome: see [CONTRIBUTING.md](CONTRIBUTING.md). Report security problems privately as described in [SECURITY.md](SECURITY.md).
+
 ## Licence
 
 Hover's own code is released under the [MIT licence](LICENSE).
@@ -191,4 +209,4 @@ The installers also bundle speech models that keep their own licences: [Whisper 
 
 - **Code signing and notarization** (an Apple Developer ID and a Windows certificate are paid). Needed for installers that open without warnings and keep their permissions across updates.
 - **A domain or website**, and anything else that costs money.
-- **Publishing releases.**
+- **Publishing releases.** Pushing a `v<version>` tag builds all installers and prepares a draft on the Releases page; a maintainer publishes it.
