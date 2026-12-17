@@ -477,8 +477,10 @@ $HoverSeeOk = $true
 // Starting PowerShell and compiling the user32 bindings takes around a second.
 // Doing that once and keeping the process open makes each later action take
 // milliseconds. Actions are sent to it base64-encoded, one per line.
-const PS_HOST = `${PS_PRELUDE}${PS_SEE}[HoverInput]::Track(${process.pid})
-[Console]::Out.WriteLine('READY')
+// The bindings are too long for a command line, so the process starts with only
+// this loop and receives them as its first two jobs.
+const PS_SETUP = [`${PS_PRELUDE}[HoverInput]::Track(${process.pid})\n`, PS_SEE];
+const PS_HOST = `${PS_STRICT}[Console]::Out.WriteLine('READY')
 while ($true) {
   $line = [Console]::In.ReadLine()
   if ($null -eq $line) { break }
@@ -540,9 +542,14 @@ class WindowsHost {
     };
     proc.on('error', gone);
     proc.on('exit', gone);
-    this.ready = this.readLine(20_000).then((line) => {
-      if (line !== 'READY') throw new Error('The input helper could not start.');
-    });
+    this.ready = (async () => {
+      if ((await this.readLine(20_000)) !== 'READY') throw new Error('The input helper could not start.');
+      for (const part of PS_SETUP) {
+        const answer = this.readLine(30_000);
+        proc.stdin.write(`${Buffer.from(part, 'utf8').toString('base64')}\n`);
+        if (!(await answer).startsWith('OK')) throw new Error('The input helper could not start.');
+      }
+    })();
     this.ready.catch(() => this.stop(true));
     return this.ready;
   }
