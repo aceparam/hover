@@ -39,7 +39,8 @@ class AnthropicSession implements ChatSession {
   }
 
   addUser(text: string, image?: ImageData): void {
-    this.messages.push({ role: 'user', content: image ? [imageBlock(image), { type: 'text', text }] : text });
+    // The instruction comes before the screenshot: the model then reads the picture knowing what it is looking for, which aims clicks better.
+    this.messages.push({ role: 'user', content: image ? [{ type: 'text', text }, imageBlock(image)] : text });
   }
 
   addToolResults(results: ToolResult[]): void {

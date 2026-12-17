@@ -64,7 +64,7 @@ describe('Anthropic', () => {
     expect(req1.body.messages).toEqual([
       { role: 'user', content: 'earlier' },
       { role: 'assistant', content: 'reply' },
-      { role: 'user', content: [{ type: 'image', source: { type: 'base64', media_type: 'image/jpeg', data: '/9j/AAAA' } }, { type: 'text', text: 'click it' }] },
+      { role: 'user', content: [{ type: 'text', text: 'click it' }, { type: 'image', source: { type: 'base64', media_type: 'image/jpeg', data: '/9j/AAAA' } }] },
     ]);
 
     session.addToolResults([{ id: 'toolu_1', name: 'click', text: 'Done.', image }]);
@@ -248,7 +248,7 @@ describe('Gemini', () => {
     expect(req1.url).toContain('models/gemini-x:streamGenerateContent');
     expect(req1.headers['x-goog-api-key']).toBe('AIza-test');
     expect(req1.body.systemInstruction.parts[0].text).toBe('SYS');
-    expect(req1.body.contents).toEqual([{ role: 'user', parts: [{ inlineData: { mimeType: 'image/jpeg', data: '/9j/AAAA' } }, { text: 'open example' }] }]);
+    expect(req1.body.contents).toEqual([{ role: 'user', parts: [{ text: 'open example' }, { inlineData: { mimeType: 'image/jpeg', data: '/9j/AAAA' } }] }]);
     expect(req1.body.tools[0].functionDeclarations.find((d: any) => d.name === 'open_url').parametersJsonSchema.required).toEqual(['url']);
 
     session.addToolResults([{ id: first.result.toolCalls[0]!.id, name: 'open_url', text: 'Done.', image }]);
