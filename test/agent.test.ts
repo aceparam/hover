@@ -316,7 +316,7 @@ describe('system prompt', () => {
       { type: 'click', x: 1801, y: 801, button: 'left', count: 1 },
     ]);
     const asked = h.events.filter((e) => e.type === 'approval-request').map((e) => (e.type === 'approval-request' ? e.summary : ''));
-    expect(asked[0]).toBe('Click “Eight” at (175, 112)');
+    expect(asked[0]).toBe('Click at (175, 112), aiming for “Eight”');
     expect(h.log.systems[0]).toMatch(/pass target with the name of what you mean to click/);
     expect(h.log.schemas[0]).toContain('"target"');
   });

@@ -49,7 +49,8 @@ export interface ClickCheck {
   /**
    * match    — the point is on a listed control with that name
    * mismatch — the point is on a listed control with a different name
-   * unknown  — no target, no list, or nothing listed and named at the point; click as before
+   * unknown  — no target, no list, nothing listed and named at the point, or no listed control with
+   *            the target's name to point to instead; click as before
    */
   verdict: 'match' | 'mismatch' | 'unknown';
   /** On a mismatch: the 1-based list number of the control at the point. */
@@ -62,7 +63,8 @@ export interface ClickCheck {
  * Checks a position click against the list that came with the screenshot it
  * was aimed on. When controls are nested (a button inside a list item) the
  * smallest one at the point decides; a match on any of them lets the click
- * through. An unnamed control at the point proves nothing either way.
+ * through. An unnamed control at the point proves nothing either way, and a
+ * click is only stopped when the list holds a control with the target's name.
  */
 export function checkClick(target: string | undefined, point: { x: number; y: number }, list: ListedControl[]): ClickCheck {
   if (!target || !normalize(target)) return { verdict: 'unknown' };
@@ -80,6 +82,9 @@ export function checkClick(target: string | undefined, point: { x: number; y: nu
     .filter(({ c }) => labelMatches(target, c.name))
     .sort((a, b) => Number(normalize(b.c.name) === t) - Number(normalize(a.c.name) === t) || a.n - b.n)
     .map(({ n }) => n);
+  // Nothing listed has that name: the target is something inside this control that the list does not
+  // describe (an icon in a row, a word in an editor). Stopping it would stop it every time.
+  if (matches.length === 0) return { verdict: 'unknown' };
   return { verdict: 'mismatch', found: innermost.n, matches };
 }
 

@@ -49,8 +49,9 @@ describe('checking a position click against the listed controls', () => {
   });
 
   it('treats the right and bottom edges as outside the control', () => {
-    expect(checkClick('Archive', { x: 480, y: 50 }, [at('button', 'Delete', 400, 30, 80, 40)]).verdict).toBe('unknown');
-    expect(checkClick('Archive', { x: 479, y: 69 }, [at('button', 'Delete', 400, 30, 80, 40)]).verdict).toBe('mismatch');
+    const pair = [at('button', 'Delete', 400, 30, 80, 40), at('button', 'Archive', 0, 300)];
+    expect(checkClick('Archive', { x: 480, y: 50 }, pair).verdict).toBe('unknown');
+    expect(checkClick('Archive', { x: 479, y: 69 }, pair).verdict).toBe('mismatch');
   });
 });
 
@@ -64,8 +65,12 @@ describe('the message to the model', () => {
     );
   });
 
-  it('says so when no listed item matches', () => {
-    const check = checkClick('Nine', { x: 10, y: 10 }, list);
-    expect(mismatchMessage('Nine', check, list)).toContain('No item named "Nine" is in the list.');
+  it('lets a click through when nothing in the list has the target\'s name', () => {
+    // A "Reply" icon inside a mail row: the row is listed, the icon is not. Stopping it would stop it every time.
+    const row = [at('list item', 'Mail from Bob', 0, 0, 600, 60), at('button', 'Delete', 700, 0)];
+    expect(checkClick('Reply', { x: 550, y: 30 }, row).verdict).toBe('unknown');
+    expect(checkClick('Nine', { x: 10, y: 10 }, list).verdict).toBe('unknown');
+    // With a listed control of that name elsewhere, the same click is stopped and pointed there.
+    expect(checkClick('Delete', { x: 550, y: 30 }, row)).toEqual({ verdict: 'mismatch', found: 1, matches: [2] });
   });
 });

@@ -157,8 +157,9 @@ export function summarize(name: string, input: ToolInput): string {
     case 'take_screenshot':
       return typeof input.display === 'number' ? `Look at display ${input.display}` : 'Look at the screen';
     case 'click': {
-      const target = typeof input.target === 'string' && input.target.trim() ? ` “${clip(input.target.trim(), 40)}”` : '';
-      return `${input.count === 2 ? 'Double-click' : input.button === 'right' ? 'Right-click' : 'Click'}${target} at (${input.x}, ${input.y})`;
+      // The name is the model's own statement of what it is aiming for, not something Hover has confirmed: worded to say so.
+      const target = typeof input.target === 'string' && input.target.trim() ? `, aiming for “${clip(input.target.trim(), 40)}”` : '';
+      return `${input.count === 2 ? 'Double-click' : input.button === 'right' ? 'Right-click' : 'Click'} at (${input.x}, ${input.y})${target}`;
     }
     case 'click_element':
       return `${input.count === 2 ? 'Double-click' : input.button === 'right' ? 'Right-click' : 'Click'} item ${input.id}`;
