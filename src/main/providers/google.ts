@@ -80,7 +80,8 @@ class GeminiSession implements ChatSession {
   }
 
   addUser(text: string, image?: ImageData): void {
-    this.contents.push({ role: 'user', parts: image ? [imagePart(image), { text }] : [{ text }] });
+    // The instruction comes before the screenshot, as for Claude: the model reads the picture knowing what it is looking for.
+    this.contents.push({ role: 'user', parts: image ? [{ text }, imagePart(image)] : [{ text }] });
   }
 
   addToolResults(results: ToolResult[]): void {

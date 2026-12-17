@@ -70,6 +70,8 @@ describe('tools', () => {
   });
   it('summarizes calls for the approval card', () => {
     expect(summarize('click', { x: 1, y: 2, count: 2 })).toBe('Double-click at (1, 2)');
+    expect(summarize('click', { x: 1, y: 2, target: ' Sign in ' })).toBe('Click “Sign in” at (1, 2)');
+    expect(summarize('click', { x: 1, y: 2, target: '' })).toBe('Click at (1, 2)');
     expect(summarize('type_text', { text: 'x'.repeat(200) }).length).toBeLessThan(100);
   });
 });

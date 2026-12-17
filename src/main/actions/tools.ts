@@ -34,10 +34,15 @@ export const TOOLS: ToolDef[] = [
     name: 'click',
     group: 'action',
     needsCoordinates: true,
-    description: 'Click at a point on the most recent screenshot. Aim at the middle of the control. Clicking a window also brings it to the front, and clicking inside a text field puts the caret there.',
+    description:
+      'Click at a point on the most recent screenshot. Aim at the middle of the control. Clicking a window also brings it to the front, and clicking inside a text field puts the caret there. Pass target with the name of what you mean to click.',
     parameters: obj(
       {
         ...xy,
+        target: {
+          type: 'string',
+          description: 'The name of the control you mean to click, as shown on screen or in the item list (e.g. "Eight", "Sign in", "Close"). Leave it out only for empty space or something with no name.',
+        },
         button: { type: 'string', enum: ['left', 'right'], description: 'Mouse button. Default left.' },
         count: { type: 'integer', enum: [1, 2], description: '2 for a double-click. Default 1.' },
       },
@@ -151,8 +156,10 @@ export function summarize(name: string, input: ToolInput): string {
   switch (name) {
     case 'take_screenshot':
       return typeof input.display === 'number' ? `Look at display ${input.display}` : 'Look at the screen';
-    case 'click':
-      return `${input.count === 2 ? 'Double-click' : input.button === 'right' ? 'Right-click' : 'Click'} at (${input.x}, ${input.y})`;
+    case 'click': {
+      const target = typeof input.target === 'string' && input.target.trim() ? ` “${clip(input.target.trim(), 40)}”` : '';
+      return `${input.count === 2 ? 'Double-click' : input.button === 'right' ? 'Right-click' : 'Click'}${target} at (${input.x}, ${input.y})`;
+    }
     case 'click_element':
       return `${input.count === 2 ? 'Double-click' : input.button === 'right' ? 'Right-click' : 'Click'} item ${input.id}`;
     case 'scroll':

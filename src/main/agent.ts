@@ -4,6 +4,7 @@ import type { InputAction } from './actions/drivers';
 import { type ImageLimit, imageLimitFor, type ScreenFrame, toDesktopPoint, toImagePoint } from './actions/geometry';
 import { instantCommand } from './actions/instant';
 import { parseCombo } from './actions/keys';
+import { checkClick, mismatchMessage, type Rect } from './actions/target';
 import { availableTools, summarize, type ToolDef, type ToolInput, validateInput, withGrid } from './actions/tools';
 import { type ChatSession, type ImageData, type Provider, type SeedMessage, type StepResult, type ToolCall, type ToolResult, UserFacingError } from './providers/types';
 
@@ -42,6 +43,8 @@ export interface ScreenTarget {
   name: string;
   x: number;
   y: number;
+  /** The control's bounds in desktop points, used to check what a position click would land on. */
+  bounds?: Rect;
 }
 
 /** Most items listed with one screenshot: enough for a busy window, small next to the picture itself. */
@@ -58,8 +61,10 @@ export function precisionRules(where: 'screenshot' | 'frames', elements = false)
       ...(elements
         ? [
             '- A screenshot usually comes with a numbered list of the buttons, links, tabs, menu items and fields of the front window, each with its position. When the thing you want is in that list, click it with click_element and its number: Hover then clicks its exact middle, which is more reliable than any position you estimate. Use click with a position only for things that are not in the list. The numbers belong to that screenshot only; after the next screenshot use the new list.',
+            '- When you do click a position, pass target with the name of what you mean to click. If the position falls on a listed item with a different name, nothing is clicked and you are told which item matches.',
           ]
         : []),
+      ...(elements ? [] : ['- Pass target with every position click: the name of what you mean to click, as shown on screen ("Eight", "Sign in", "Close"). The user sees it on the approval card.']),
       `- Take every position from the most recent ${look} only. Once anything has moved (a scroll, a new window, a menu opening, a page loading), earlier positions are wrong: look again before clicking.`,
       '- Aim at the exact middle of the thing you want: the middle of a button, of an icon, of a link\'s text, of the empty area inside a text field. Never aim at an edge, at a label beside a field, or at the gap between two controls.',
       '- Before giving a position, find the left, right, top and bottom of the target and use the midpoint. For small targets (icons, checkboxes, close buttons, tabs) be especially careful: a few units off is a miss.',
@@ -219,6 +224,8 @@ export class Agent {
   /** Tells the agent which picture coordinates from the model refer to. */
   setFrame(frame: ScreenFrame): void {
     this.lastFrame = frame;
+    // The listed controls described an earlier screenshot, not this frame: never check a click against them.
+    this.targets = [];
   }
 
   /** Runs tool calls with the same checks and approvals as a normal turn, without the follow-up screenshot. */
@@ -633,6 +640,11 @@ export class Agent {
     switch (name) {
       case 'click': {
         const p = this.point(input);
+        // A named target is checked against the controls listed with the screenshot the click was aimed on.
+        // The check can only stop a click, never move one: the model is told which item to click instead.
+        const target = typeof input.target === 'string' ? input.target.replace(/\s+/g, ' ').trim().slice(0, 100) : '';
+        const check = checkClick(target, p, this.targets);
+        if (check.verdict === 'mismatch') throw new Error(mismatchMessage(target, check, this.targets));
         this.lastClick = p;
         return this.deps.perform({ type: 'click', ...p, button: input.button === 'right' ? 'right' : 'left', count: input.count === 2 ? 2 : 1 });
       }
