@@ -6,6 +6,8 @@
 #   - push a version tag (v1.2.3) that matches the version in package.json
 #   - Actions > Release > Run workflow on main: the release is named after the
 #     version in package.json, and publishing the draft creates the tag.
+# A version that is already published is skipped, so the tag that publishing
+# creates does not build a second draft.
 name: Release
 
 on:
@@ -17,7 +19,32 @@ permissions:
   contents: read
 
 jobs:
+  # Publishing a draft creates its tag, which starts this workflow again. A version
+  # that is already published needs no second draft: stop before building anything.
+  check:
+    runs-on: ubuntu-latest
+    outputs:
+      needed: ${{ steps.published.outputs.needed }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          sparse-checkout: package.json
+          persist-credentials: false
+      - id: published
+        run: |
+          TAG="v$(jq -r .version package.json)"
+          if gh api "repos/$GITHUB_REPOSITORY/releases/tags/$TAG" --silent 2>/dev/null; then
+            echo "$TAG is already published: nothing to build."
+            echo "needed=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "needed=true" >> "$GITHUB_OUTPUT"
+          fi
+        env:
+          GH_TOKEN: ${{ github.token }}
+
   build:
+    needs: check
+    if: needs.check.outputs.needed == 'true'
     strategy:
       fail-fast: false
       matrix:
