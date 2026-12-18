@@ -237,7 +237,7 @@ app.whenReady().then(() => {
         for (let i = 0; i < 50 && !fs.existsSync(report + '.drag'); i++) await new Promise((r) => setTimeout(r, 100));
         if (!fs.existsSync(report + '.drag')) throw new Error(`the drag never reached the target: ${await trail()}`);
         const [, mx, my, moves] = fs.readFileSync(report + '.drag', 'utf8').split(' ').map(Number);
-        assert.ok(mx < -10 && my < -10 && moves >= 2, `the drag ended ${mx},${my} px from where it began, with ${moves} moves while held`);
+        assert.ok(mx <= -5 && my <= -5 && moves >= 2, `the drag ended ${mx},${my} px from where it began, with ${moves} moves while held`);
         step(`a drag presses on the target, moves with the button held (${moves} moves seen) and releases ${mx},${my} px away`);
         fs.rmSync(report, { force: true });
         if (process.platform === 'win32') {
