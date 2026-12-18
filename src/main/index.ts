@@ -279,13 +279,18 @@ async function screenTargets(): Promise<ScreenTarget[] | null> {
 
 /** Converts desktop points (DIPs) to what the platform's input API expects. */
 function toDevice(action: InputAction): InputAction {
-  if (action.type !== 'click' && action.type !== 'scroll') return action;
-  if (process.platform === 'win32') return { ...action, ...screen.dipToScreenPoint({ x: action.x, y: action.y }) };
-  if (process.platform === 'linux') {
-    const scale = screen.getDisplayNearestPoint({ x: action.x, y: action.y }).scaleFactor;
-    return { ...action, x: Math.round(action.x * scale), y: Math.round(action.y * scale) };
-  }
-  return action;
+  if (action.type !== 'click' && action.type !== 'scroll' && action.type !== 'drag') return action;
+  const point = (p: { x: number; y: number }): { x: number; y: number } => {
+    if (process.platform === 'win32') return screen.dipToScreenPoint(p);
+    if (process.platform === 'linux') {
+      const scale = screen.getDisplayNearestPoint(p).scaleFactor;
+      return { x: Math.round(p.x * scale), y: Math.round(p.y * scale) };
+    }
+    return p;
+  };
+  if (action.type !== 'drag') return { ...action, ...point(action) };
+  const to = point({ x: action.toX, y: action.toY });
+  return { ...action, ...point(action), toX: to.x, toY: to.y };
 }
 
 async function performAction(action: InputAction): Promise<string | void> {
@@ -293,7 +298,7 @@ async function performAction(action: InputAction): Promise<string | void> {
     throw new Error('Hover is not allowed to control this Mac yet. The user needs to enable it in System Settings → Privacy & Security → Accessibility.');
   }
   // Let clicks pass through Hover's own window if it happens to cover the target.
-  const passthrough = (action.type === 'click' || action.type === 'scroll') && win !== null && !win.isDestroyed();
+  const passthrough = (action.type === 'click' || action.type === 'scroll' || action.type === 'drag') && win !== null && !win.isDestroyed();
   if (passthrough) win!.setIgnoreMouseEvents(true);
   try {
     return await perform(toDevice(action));
