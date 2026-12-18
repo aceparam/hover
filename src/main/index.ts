@@ -529,6 +529,7 @@ if (!app.requestSingleInstanceLock()) {
       releaseFocus,
       elements: screenTargets,
       cursor: () => screen.getCursorScreenPoint(),
+    timing: (what, ms) => diagnostics.log('timing', { what, ms }),
       platform: process.platform,
     });
 

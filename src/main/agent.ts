@@ -38,6 +38,8 @@ export interface AgentDeps {
   actionsEnded?(): void;
   platform: NodeJS.Platform;
   delay?(ms: number): Promise<void>;
+  /** How long something took, for the opt-in diagnostics log. Never any content. */
+  timing?(what: 'model' | 'look' | 'action', ms: number): void;
 }
 
 /** A control Hover can click without the model estimating where it is. */
@@ -114,7 +116,7 @@ export function systemPrompt(platform: NodeJS.Platform, opts: { screen: boolean;
       'Do the work yourself. When the user asks for something you can do with your tools, do it: never ask them to click, type, open or scroll something for you, and do not hand back a list of steps for them to follow. Only turn to the user for what only they can give: a password or sign-in, a choice between options, or their go-ahead for something that cannot be undone.',
       'Be quick. When the next few steps are predictable, call several tools in one turn (for example click a field, type the text, press enter): they run in order and you get one screenshot of the result afterwards. Only go one step at a time when you need to see the result before deciding the next step. Prefer keyboard shortcuts and open_url/open_app over long click sequences, and do not narrate what you are about to do: act, then report briefly.',
       ...(opts.screen
-        ? ['When the user asks you to do something when something happens on screen ("when the download finishes", "when I wave", "when the page changes"), watch for it yourself: call wait and then take_screenshot in the same turn, look, and repeat until it has happened, then act at once. Do not ask the user to tell you when it happens, and do not act before you have seen it.']
+        ? ['When the user asks you to do something when something happens on screen ("when the download finishes", "when I wave", "when the page changes"), watch for it yourself: call wait_for_change, look at the screenshot it returns, and repeat until it has happened, then act at once. The same goes for taking turns with something on screen (a game, a chat, a slow app): after your step, call wait_for_change for the other side instead of ending your reply, and keep going until the request is complete. Do not ask the user to tell you when it happens, and do not act before you have seen it.']
         : []),
       'Be truthful about what happened. An action has only happened if you called its tool and the tool reported success: never say you typed, clicked or opened something that you did not call a tool for. After acting, check the screen: if the expected change is not visible, say so plainly and try another way instead of reporting success.',
       'Each action may need the user to approve it. If they decline, do not retry the same action; ask what they would like instead.',
@@ -131,7 +133,10 @@ const MAX_BATCH = 8;
 /** How far the pointer may be from where Hover left it before that counts as the user moving it. */
 const TAKEOVER_DISTANCE = 12;
 /** A second look this long after a click that seemed to change nothing, for apps that react slowly. */
-const SECOND_LOOK_MS = 500;
+const SECOND_LOOK_MS = 400;
+/** How often wait_for_change looks at the screen, and how long it then gives the change to finish. */
+const WATCH_MS = 250;
+const WATCH_SETTLE_MS = 200;
 
 /** An action that was not carried out, with a fresh screenshot for the model to aim on. */
 class Refused extends Error {
@@ -143,7 +148,7 @@ class Refused extends Error {
 const near = (a: { x: number; y: number }, b: { x: number; y: number }) => Math.abs(a.x - b.x) <= 4 && Math.abs(a.y - b.y) <= 4;
 
 /** Time given to the screen to react to an action before it is photographed for the model. */
-const SETTLE_MS = 400;
+const SETTLE_MS = 250;
 
 /** What a turn needs once the user's message is in the conversation. */
 interface Turn {
@@ -417,7 +422,14 @@ export class Agent {
           if (held) start(held);
           held = call;
         };
-        const live = (t: Turn): Promise<StepResult> => t.session.step({ system: t.system, tools: t.tools, fast: settings.fast, signal: abort.signal, onText, onToolCall });
+        const live = async (t: Turn): Promise<StepResult> => {
+          const began = Date.now();
+          try {
+            return await t.session.step({ system: t.system, tools: t.tools, fast: settings.fast, signal: abort.signal, onText, onToolCall });
+          } finally {
+            this.deps.timing?.('model', Date.now() - began);
+          }
+        };
         // Actions of a reply that then failed or was cut off have still happened: the model is told next time.
         const interrupted = async (): Promise<void> => {
           await chain;
@@ -721,6 +733,16 @@ export class Agent {
           const how = this.seen(shot);
           batch.screenshotInBatch = true;
           results.push({ id: call.id, name: call.name, text: `Enlarged view of the area around that point. It is now the most recent screenshot: take positions from it. ${how}${this.ringNote(shot)}`, image: shot.image });
+        } else if (tool.name === 'wait_for_change') {
+          const limit = Math.min(Math.max(typeof input.seconds === 'number' ? input.seconds : 20, 1), 60) * 1000;
+          const seen = await this.waitForChange(limit, signal);
+          if (seen.shot) {
+            const how = this.seen(seen.shot);
+            batch.screenshotInBatch = true;
+            results.push({ id: call.id, name: call.name, text: `The screen changed${seen.waited >= 1000 ? ` after about ${Math.round(seen.waited / 1000)} s` : ''}. Screenshot of ${describeDisplay(seen.shot.display)} now. ${how}`, image: seen.shot.image });
+          } else {
+            results.push({ id: call.id, name: call.name, text: `Nothing changed on screen in ${Math.round(seen.waited / 1000)} seconds. The most recent screenshot still shows it.` });
+          }
         } else if (tool.name === 'take_screenshot') {
           const wanted = typeof input.display === 'number' ? input.display : this.pinnedDisplay;
           const prior = this.lastLook;
@@ -747,11 +769,13 @@ export class Agent {
             batch.focusReleased = true;
           }
           // Where the input went, when the system can tell us. A window title is outside text: kept short and labelled.
+          const began = Date.now();
           const target = ((await this.runAction(tool.name, input)) || '').replace(/\s+/g, ' ').trim().slice(0, 80);
+          this.deps.timing?.('action', Date.now() - began);
           batch.acted = batch.acted || tool.name !== 'wait';
           if (tool.name !== 'wait') this.listFresh = false;
           batch.screenshotInBatch = false;
-          const pointer = tool.name === 'click' || tool.name === 'click_element' || tool.name === 'scroll';
+          const pointer = tool.name === 'click' || tool.name === 'click_element' || tool.name === 'scroll' || tool.name === 'drag';
           const note = !target
             ? 'Done.'
             : pointer
@@ -823,10 +847,12 @@ export class Agent {
 
   /** Takes a screenshot and, where the system offers it, reads what can be clicked in the front window at the same moment. */
   private async look(display: number | undefined, mark: { x: number; y: number } | undefined, region?: Region) {
+    const began = Date.now();
     const [shot, elements] = await Promise.all([
       this.deps.capture(display, mark, this.imageLimit, region),
       this.useElements ? this.deps.elements!().catch(() => null) : null,
     ]);
+    this.deps.timing?.('look', Date.now() - began);
     return { ...shot, elements };
   }
 
@@ -893,6 +919,35 @@ export class Agent {
     throw new Refused(`Not clicked: the screen around that point changed after the screenshot you aimed on. The attached screenshot shows it as it is now. ${how}\nFind the target again on this picture. If it is still in the same place, repeat the click.`, fresh.image);
   }
 
+  /**
+   * Watches the screen without the model until it differs from what the model
+   * last saw, then lets the change finish. No screenshot when nothing changed in time.
+   */
+  private async waitForChange(limit: number, signal: AbortSignal): Promise<{ shot: Awaited<ReturnType<Agent['look']>> | null; waited: number }> {
+    const base = this.lastLook;
+    const began = Date.now();
+    let waited = 0;
+    let changed = !base;
+    while (!changed) {
+      const now = await this.deps.capture(this.lastDisplay, undefined, this.imageLimit);
+      changed = sameLook(base, now.look) === false;
+      if (changed) break;
+      if (waited >= limit || signal.aborted) return { shot: null, waited };
+      await this.delay(WATCH_MS);
+      waited = Math.max(waited + WATCH_MS, Date.now() - began);
+    }
+    // A change is often still in motion (a piece sliding, a page painting): look until two looks agree.
+    let shot = await this.look(this.lastDisplay, undefined);
+    for (let i = 0; i < 4 && base && !signal.aborted; i++) {
+      await this.delay(WATCH_SETTLE_MS);
+      const next = await this.deps.capture(this.lastDisplay, undefined, this.imageLimit);
+      const still = sameLook(shot.look, next.look) !== false;
+      shot = { ...next, elements: shot.elements };
+      if (still) break;
+    }
+    return { shot, waited };
+  }
+
   /** Stops a click that has already been made twice with nothing changing on screen. */
   private refuseDeadClick(p: { x: number; y: number }): void {
     if (this.deadClick && this.deadClick.times >= 2 && near(this.deadClick, p)) {
@@ -947,6 +1002,16 @@ export class Agent {
         this.batchClick = p;
         this.expectedCursor = p;
         return this.deps.perform({ type: 'click', ...p, button: input.button === 'right' ? 'right' : 'left', count: input.count === 2 ? 2 : 1 });
+      }
+      case 'drag': {
+        const from = this.point(input);
+        const to = this.point({ x: input.to_x, y: input.to_y });
+        this.refuseDeadClick(to);
+        await this.checkFresh(from);
+        this.lastClick = to;
+        this.batchClick = to;
+        this.expectedCursor = to;
+        return this.deps.perform({ type: 'drag', ...from, toX: to.x, toY: to.y });
       }
       case 'click_element': {
         const target = this.targets[(input.id as number) - 1];

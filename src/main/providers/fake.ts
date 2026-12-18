@@ -104,6 +104,20 @@ class FakeSession implements ChatSession {
       await say(this.results?.some((r) => r.isError) ? `Not done: ${this.results.map((r) => r.text).join(' ')}` : 'Clicked it through the enlarged view.');
       return { stop: 'end', toolCalls: [] };
     }
+    // Finds the target on the screenshot, then drags it a short way up and left.
+    if (this.lastUser === 'drag the green square up and left' && opts.tools.some((t) => t.name === 'drag')) {
+      if (this.phase++ === 0) {
+        const spot = this.image ? findGreen(this.image) : null;
+        if (!spot) {
+          await say('I cannot see a green square in the screenshot.');
+          return { stop: 'end', toolCalls: [] };
+        }
+        const by = Math.round(spot.width / 60);
+        return { stop: 'tools', toolCalls: [{ id: 'd1', name: 'drag', input: { x: spot.x, y: spot.y, to_x: spot.x - by, to_y: spot.y - by } }] };
+      }
+      await say(this.results?.some((r) => r.isError) ? `Not done: ${this.results.map((r) => r.text).join(' ')}` : 'Dragged it.');
+      return { stop: 'end', toolCalls: [] };
+    }
     // Finds a target by looking at the screenshot, as a real model must, then clicks it.
     if (this.lastUser === 'click the green square' && opts.tools.some((t) => t.name === 'click')) {
       if (this.phase++ === 0) {

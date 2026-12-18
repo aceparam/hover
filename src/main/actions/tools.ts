@@ -33,6 +33,13 @@ export const TOOLS: ToolDef[] = [
     parameters: obj({ display: { type: 'integer', description: 'Optional. Which display to capture when there are several: 1 is the leftmost.' } }, []),
   },
   {
+    name: 'wait_for_change',
+    group: 'screen',
+    description:
+      'Wait until the screen looks different from the most recent screenshot, then get a screenshot of it. Hover watches the screen itself, so this is the fast way to wait for something to happen (a page to load, the other side to move, a download to finish). Returns at once if it has already changed. If what came is not what you were waiting for, call it again.',
+    parameters: obj({ seconds: { type: 'number', description: 'Longest time to wait, 1 to 60. Default 20.' } }, []),
+  },
+  {
     name: 'zoom',
     group: 'screen',
     needsCoordinates: true,
@@ -58,6 +65,22 @@ export const TOOLS: ToolDef[] = [
         count: { type: 'integer', enum: [1, 2], description: '2 for a double-click. Default 1.' },
       },
       ['x', 'y'],
+    ),
+  },
+  {
+    name: 'drag',
+    group: 'action',
+    needsCoordinates: true,
+    description:
+      'Press the left mouse button at one point on the most recent screenshot, move to another point and release: for moving a piece on a board, a slider, a file, a window, or selecting a range. Use click instead when a plain click does the job.',
+    parameters: obj(
+      {
+        x: { type: 'integer', description: 'X of the start point, in pixels on the most recent screenshot.' },
+        y: { type: 'integer', description: 'Y of the start point.' },
+        to_x: { type: 'integer', description: 'X of the end point, in pixels on the most recent screenshot.' },
+        to_y: { type: 'integer', description: 'Y of the end point.' },
+      },
+      ['x', 'y', 'to_x', 'to_y'],
     ),
   },
   {
@@ -183,6 +206,10 @@ export function summarize(name: string, input: ToolInput): string {
       const target = typeof input.target === 'string' && input.target.trim() ? `, aiming for “${clip(input.target.trim(), 40)}”` : '';
       return `${input.count === 2 ? 'Double-click' : input.button === 'right' ? 'Right-click' : 'Click'} at (${input.x}, ${input.y})${target}`;
     }
+    case 'drag':
+      return `Drag from (${input.x}, ${input.y}) to (${input.to_x}, ${input.to_y})`;
+    case 'wait_for_change':
+      return 'Wait for the screen to change';
     case 'click_element':
       return `${input.count === 2 ? 'Double-click' : input.button === 'right' ? 'Right-click' : 'Click'} item ${input.id}`;
     case 'scroll':
@@ -210,10 +237,11 @@ export function withGrid(tools: ToolDef[], grid: number, surface = 'the most rec
   return tools.map((tool) => {
     if (!tool.needsCoordinates) return tool;
     const properties = { ...tool.parameters.properties };
-    for (const axis of ['x', 'y'] as const) {
-      if (properties[axis]) {
-        properties[axis] = {
-          ...properties[axis],
+    for (const key of ['x', 'y', 'to_x', 'to_y'] as const) {
+      const axis = key.endsWith('x') ? 'x' : 'y';
+      if (properties[key]) {
+        properties[key] = {
+          ...properties[key],
           description: `${axis === 'x' ? `Horizontal position on ${surface}: 0 is its left edge, ${grid} its right edge` : `Vertical position on ${surface}: 0 is its top edge, ${grid} its bottom edge`}. Not pixels.`,
         };
       }

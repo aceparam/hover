@@ -194,8 +194,8 @@ app.setPath('userData', ${JSON.stringify(path.join(tmp, 'target-data'))});
 app.whenReady().then(() => {
   const w = new BrowserWindow({ x: 43, y: 157, width: 150, height: 150, frame: false, alwaysOnTop: true, skipTaskbar: true, backgroundColor: '#000000' });
   w.setAlwaysOnTop(true, 'screen-saver');
-  w.webContents.on('page-title-updated', (e, title) => { if (title.startsWith('click ')) fs.writeFileSync(${JSON.stringify(report)}, title); if (title === 'pressed') fs.writeFileSync(${JSON.stringify(report + '.pressed')}, title); });
-  w.loadURL('data:text/html,' + encodeURIComponent('<body style="margin:0;background:#000;overflow:hidden"><div id="t" style="position:absolute;left:77px;top:63px;width:28px;height:28px;background:#00ff00"></div><button style="position:absolute;left:8px;top:112px;font:12px sans-serif" onclick="document.title=\\'pressed\\'">Press me</button><script>addEventListener("mousedown",e=>{if(e.target.id==="t"||e.target===document.body)document.title="click "+(e.clientX-91)+" "+(e.clientY-77)+" "+(window.n=(window.n||0)+1)})</script></body>'));
+  w.webContents.on('page-title-updated', (e, title) => { if (title.startsWith('click ')) fs.writeFileSync(${JSON.stringify(report)}, title); if (title === 'pressed') fs.writeFileSync(${JSON.stringify(report + '.pressed')}, title); if (title.startsWith('drag ')) fs.writeFileSync(${JSON.stringify(report + '.drag')}, title); });
+  w.loadURL('data:text/html,' + encodeURIComponent('<body style="margin:0;background:#000;overflow:hidden"><div id="t" style="position:absolute;left:77px;top:63px;width:28px;height:28px;background:#00ff00"></div><button style="position:absolute;left:8px;top:112px;font:12px sans-serif" onclick="document.title=\\'pressed\\'">Press me</button><script>addEventListener("mousedown",e=>{if(e.target.id==="t"||e.target===document.body)document.title="click "+(e.clientX-91)+" "+(e.clientY-77)+" "+(window.n=(window.n||0)+1);window.d=e.target.id==="t"?[e.clientX,e.clientY,0]:null});addEventListener("mousemove",e=>{if(window.d&&e.buttons===1)window.d[2]++});addEventListener("mouseup",e=>{if(window.d)document.title="drag "+(e.clientX-window.d[0])+" "+(e.clientY-window.d[1])+" "+window.d[2];window.d=null})</script></body>'));
   w.webContents.once('did-finish-load', () => fs.writeFileSync(${JSON.stringify(report + '.ready')}, 'ready'));
 });`,
       );
@@ -228,6 +228,18 @@ app.whenReady().then(() => {
         const [, zx, zy] = fs.readFileSync(report, 'utf8').split(' ').map(Number);
         assert.ok(Math.abs(zx) <= 3 && Math.abs(zy) <= 3, `through the enlarged view the click landed ${zx},${zy} px from the centre; ${zoomed}`);
         step(`a click aimed on an enlarged view lands within ${Math.max(Math.abs(zx), Math.abs(zy))} px of the target's centre`);
+        // Press on the square, move, release: the page counts the moves it saw with the button held.
+        fs.rmSync(report + '.drag', { force: true });
+        await send('drag the green square up and left');
+        await lastAssistant().filter({ hasText: /Dragged it\.|cannot see|Not done/ }).waitFor({ timeout: 60_000 });
+        const dragged = await lastAssistant().innerText();
+        assert.match(dragged, /Dragged it\./, `the stand-in model said: ${dragged}`);
+        for (let i = 0; i < 50 && !fs.existsSync(report + '.drag'); i++) await new Promise((r) => setTimeout(r, 100));
+        if (!fs.existsSync(report + '.drag')) throw new Error(`the drag never reached the target: ${await trail()}`);
+        const [, mx, my, moves] = fs.readFileSync(report + '.drag', 'utf8').split(' ').map(Number);
+        assert.ok(mx < -10 && my < -10 && moves >= 2, `the drag ended ${mx},${my} px from where it began, with ${moves} moves while held`);
+        step(`a drag presses on the target, moves with the button held (${moves} moves seen) and releases ${mx},${my} px away`);
+        fs.rmSync(report, { force: true });
         if (process.platform === 'win32') {
           // No aiming at all: Hover reads the window's controls, the stand-in model picks the button by its name.
           await send('press the Press me button');

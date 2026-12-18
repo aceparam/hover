@@ -100,7 +100,7 @@ describe('agent', () => {
     const h = harness({ screenAccess: true }, [end('I see it')]);
     await h.agent.send('what is this?');
     expect(h.log.users).toEqual([{ text: 'what is this?', image: true }]);
-    expect(h.log.tools).toEqual([['take_screenshot']]);
+    expect(h.log.tools).toEqual([['take_screenshot', 'wait_for_change']]);
   });
 
   it('asks before acting, maps coordinates, and shows the model the result', async () => {
@@ -807,5 +807,41 @@ describe('actions run while the reply is still coming', () => {
     stop();
     expect(h.performed).toEqual([]);
     expect(h.log.results[0]!.map((r) => r.text)).toEqual(['The user declined this action.', 'The user declined this action.']);
+  });
+});
+
+describe('drag and waiting for the screen', () => {
+  const flat = new Uint8Array(320 * 160).fill(50);
+  const other = flat.slice();
+  for (let y = 5; y < 16; y++) other.fill(200, y * 320 + 10, y * 320 + 40);
+
+  it('drags from one point of the screenshot to another, in desktop coordinates', async () => {
+    const h = harness({ screenAccess: true, actionsEnabled: true }, [call({ name: 'drag', input: { x: 100, y: 100, to_x: 300, to_y: 200 } }), end('done')]);
+    const stop = h.approve('once');
+    await h.agent.send('move it');
+    stop();
+    // The screenshot is 1000x500 of a 2000x1000 display; a pixel maps to the middle of the area it covers.
+    expect(h.performed).toEqual([{ type: 'drag', x: 201, y: 201, toX: 601, toY: 401 }]);
+    expect(h.events.some((e) => e.type === 'approval-request' && e.summary === 'Drag from (100, 100) to (300, 200)')).toBe(true);
+  });
+
+  it('wait_for_change watches without the model and returns a screenshot once the screen differs', async () => {
+    let n = 0;
+    // Looks: the first screenshot, three polls with nothing new, then the change, which then stays.
+    const h = harness({ screenAccess: true }, [call({ name: 'wait_for_change', input: {} }), end('saw it')], 1, undefined, () => (n++ < 4 ? flat : other));
+    await h.agent.send('tell me when it changes');
+    const result = h.log.results[0]![0]!;
+    expect(result.isError).toBeFalsy();
+    expect(result.text).toMatch(/^The screen changed/);
+    expect(result.image).toBeTruthy();
+    expect(h.log.models).toHaveLength(2); // one reply to start waiting, one after the change: no polling replies
+  });
+
+  it('wait_for_change gives up after the time allowed, without a picture', async () => {
+    const h = harness({ screenAccess: true }, [call({ name: 'wait_for_change', input: { seconds: 1 } }), end('nothing')], 1, undefined, () => flat);
+    await h.agent.send('tell me when it changes');
+    const result = h.log.results[0]![0]!;
+    expect(result.text).toMatch(/^Nothing changed on screen in 1 seconds/);
+    expect(result.image).toBeUndefined();
   });
 });

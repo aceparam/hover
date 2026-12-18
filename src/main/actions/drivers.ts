@@ -11,6 +11,7 @@ import type { KeyCombo, Modifier } from './keys';
 
 export type InputAction =
   | { type: 'click'; x: number; y: number; button: 'left' | 'right'; count: 1 | 2 }
+  | { type: 'drag'; x: number; y: number; toX: number; toY: number }
   | { type: 'scroll'; x: number; y: number; direction: 'up' | 'down' | 'left' | 'right'; amount: number }
   | { type: 'type'; text: string }
   | { type: 'keys'; combo: KeyCombo }
@@ -43,6 +44,23 @@ function run(argv) {
   }
 }`;
 
+const JXA_DRAG = `ObjC.import('CoreGraphics');
+function run(argv) {
+  var x = Number(argv[0]), y = Number(argv[1]), x2 = Number(argv[2]), y2 = Number(argv[3]);
+  var btn = $.kCGMouseButtonLeft;
+  var post = function (type, px, py) { $.CGEventPost($.kCGHIDEventTap, $.CGEventCreateMouseEvent($(), type, $.CGPointMake(px, py), btn)); };
+  post($.kCGEventMouseMoved, x, y);
+  delay(0.05);
+  post($.kCGEventLeftMouseDown, x, y);
+  delay(0.08);
+  for (var i = 1; i <= 10; i++) {
+    post($.kCGEventLeftMouseDragged, x + (x2 - x) * i / 10, y + (y2 - y) * i / 10);
+    delay(0.015);
+  }
+  delay(0.08);
+  post($.kCGEventLeftMouseUp, x2, y2);
+}`;
+
 const JXA_SCROLL = `ObjC.import('CoreGraphics');
 function run(argv) {
   var p = $.CGPointMake(Number(argv[0]), Number(argv[1]));
@@ -63,6 +81,8 @@ function macCommand(a: InputAction): Command {
   switch (a.type) {
     case 'click':
       return { file: 'osascript', args: ['-l', 'JavaScript', '-e', JXA_CLICK, String(a.x), String(a.y), a.button, String(a.count)] };
+    case 'drag':
+      return { file: 'osascript', args: ['-l', 'JavaScript', '-e', JXA_DRAG, String(a.x), String(a.y), String(a.toX), String(a.toY)] };
     case 'scroll': {
       const dy = a.direction === 'up' ? a.amount : a.direction === 'down' ? -a.amount : 0;
       const dx = a.direction === 'left' ? a.amount : a.direction === 'right' ? -a.amount : 0;
@@ -263,6 +283,26 @@ public static class HoverInput {
     return root == IntPtr.Zero ? "" : Title(root);
   }
 
+  // Press, move in small steps so the app sees a real drag, release. The button is always let go.
+  public static string Drag(int x, int y, int x2, int y2, uint hoverPid) {
+    IntPtr root = MoveTo(x, y, hoverPid);
+    Mouse(0x0002u, 0);
+    try {
+      Thread.Sleep(80);
+      for (int i = 1; i <= 10; i++) {
+        SetCursorPos(x + (x2 - x) * i / 10, y + (y2 - y) * i / 10);
+        Mouse(0x0001u, 0);
+        Thread.Sleep(15);
+      }
+      Thread.Sleep(80);
+    } finally {
+      Mouse(0x0004u, 0);
+    }
+    Thread.Sleep(50);
+    if (Usable(root)) last = root;
+    return root == IntPtr.Zero ? "" : Title(root);
+  }
+
   public static string Scroll(int x, int y, bool horizontal, int amount, uint hoverPid) {
     IntPtr root = MoveTo(x, y, hoverPid);
     Mouse(horizontal ? 0x1000u : 0x0800u, amount);
@@ -323,6 +363,8 @@ export function winBody(a: InputAction): string {
   switch (a.type) {
     case 'click':
       return `$HoverNote = [HoverInput]::Click(${a.x}, ${a.y}, $${a.button === 'right'}, ${a.count}, ${pid})\n`;
+    case 'drag':
+      return `$HoverNote = [HoverInput]::Drag(${a.x}, ${a.y}, ${a.toX}, ${a.toY}, ${pid})\n`;
     case 'scroll': {
       const horizontal = a.direction === 'left' || a.direction === 'right';
       const sign = a.direction === 'up' || a.direction === 'right' ? 1 : -1;
@@ -360,6 +402,12 @@ function linuxCommand(a: InputAction): Command {
   switch (a.type) {
     case 'click':
       return { file: 'xdotool', args: ['mousemove', String(a.x), String(a.y), 'click', '--repeat', String(a.count), '--delay', '80', a.button === 'right' ? '3' : '1'] };
+    case 'drag': {
+      // Press, move in small steps so the app sees a real drag, release.
+      const args = ['mousemove', String(a.x), String(a.y), 'sleep', '0.05', 'mousedown', '1', 'sleep', '0.08'];
+      for (let i = 1; i <= 8; i++) args.push('mousemove', String(Math.round(a.x + ((a.toX - a.x) * i) / 8)), String(Math.round(a.y + ((a.toY - a.y) * i) / 8)), 'sleep', '0.015');
+      return { file: 'xdotool', args: [...args, 'sleep', '0.08', 'mouseup', '1'] };
+    }
     case 'scroll': {
       const button = { up: '4', down: '5', left: '6', right: '7' }[a.direction];
       return { file: 'xdotool', args: ['mousemove', String(a.x), String(a.y), 'click', '--repeat', String(a.amount), '--delay', '20', button] };
@@ -657,7 +705,7 @@ export async function listElements(platform: NodeJS.Platform = process.platform)
   if (platform !== 'win32' || windowsHost.broken) return null;
   try {
     const pid = process.pid;
-    const answer = await windowsHost.run(`$HoverNote = if ($HoverSeeOk) { [HoverSee]::List([HoverInput]::Front(${pid}), ${pid}, 90, 1500) } else { '?' }\n`);
+    const answer = await windowsHost.run(`$HoverNote = if ($HoverSeeOk) { [HoverSee]::List([HoverInput]::Front(${pid}), ${pid}, 90, 700) } else { '?' }\n`);
     return answer === '?' ? null : parseElements(answer);
   } catch {
     return null;
