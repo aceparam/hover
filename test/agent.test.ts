@@ -7,12 +7,12 @@ import type { ChatSession, Provider, SeedMessage, StepOptions, StepResult, ToolR
 
 type Script = (opts: StepOptions, results: ToolResult[] | null) => StepResult | Promise<StepResult>;
 
-function harness(settings: Partial<Settings>, script: Script[], displays = 1, elements?: { platform: NodeJS.Platform; list: () => ScreenTarget[] | null }, looks?: () => Uint8Array, cursor?: () => { x: number; y: number }) {
+function harness(settings: Partial<Settings>, script: Script[], displays = 1, elements?: { platform: NodeJS.Platform; list: () => ScreenTarget[] | null }, looks?: () => Uint8Array, cursor?: () => { x: number; y: number }, opts: { glance?: boolean } = {}) {
   const events: ChatEvent[] = [];
   const performed: InputAction[] = [];
   const regions: unknown[] = [];
   const opened: string[] = [];
-  const log = { users: [] as { text: string; image: boolean }[], results: [] as ToolResult[][], tools: [] as string[][], seeds: [] as SeedMessage[][], captures: 0, focusReleased: 0, marks: [] as unknown[], limits: [] as unknown[], systems: [] as string[], undone: 0, fast: [] as unknown[], schemas: [] as string[], models: [] as string[] };
+  const log = { users: [] as { text: string; image: boolean }[], results: [] as ToolResult[][], tools: [] as string[][], seeds: [] as SeedMessage[][], captures: 0, focusReleased: 0, marks: [] as unknown[], limits: [] as unknown[], systems: [] as string[], undone: 0, fast: [] as unknown[], schemas: [] as string[], models: [] as string[], glances: 0, encoded: 0, delays: [] as number[] };
   let stepIndex = 0;
   const makeProvider = (id: Provider['id']): Provider => ({
     id,
@@ -56,6 +56,24 @@ function harness(settings: Partial<Settings>, script: Script[], displays = 1, el
       const index = display !== undefined && display >= 1 && display <= displays ? display : Math.min(2, displays);
       return { image: { mediaType: 'image/jpeg', base64: 'AA' }, frame: { image: { width: 1000, height: 500 }, bounds: { x: (index - 1) * 2000, y: 0, width: 2000, height: 1000 } }, display: { index, count: displays }, marked: Boolean(mark), look: looks?.() };
     },
+    // Quick looks: a look now, the picture only when asked for. The picture is that same moment.
+    ...(opts.glance
+      ? {
+          glance: async (display: number | undefined) => {
+            log.glances++;
+            const look = looks?.();
+            const index = display !== undefined && display >= 1 && display <= displays ? display : Math.min(2, displays);
+            return {
+              look,
+              shot: (mark?: { x: number; y: number }) => {
+                log.encoded++;
+                log.marks.push(mark);
+                return { image: { mediaType: 'image/jpeg' as const, base64: 'AA' }, frame: { image: { width: 1000, height: 500 }, bounds: { x: (index - 1) * 2000, y: 0, width: 2000, height: 1000 } }, display: { index, count: displays }, marked: Boolean(mark), look };
+              },
+            };
+          },
+        }
+      : {}),
     perform: async (a) => {
       performed.push(a);
       out.afterPerform?.(a);
@@ -65,7 +83,7 @@ function harness(settings: Partial<Settings>, script: Script[], displays = 1, el
     releaseFocus: async () => void log.focusReleased++,
     platform: elements?.platform ?? 'darwin',
     ...(elements ? { elements: async () => elements.list() } : {}),
-    delay: async () => undefined,
+    delay: async (ms) => void log.delays.push(ms),
   });
   const approve = (decision: 'once' | 'chat' | 'deny') => {
     const timer = setInterval(() => {
@@ -845,3 +863,72 @@ describe('drag and waiting for the screen', () => {
     expect(result.image).toBeUndefined();
   });
 });
+
+describe('watching the screen settle after an action', () => {
+  const look = (v: number) => new Uint8Array(100).fill(v);
+  const click = (x = 100) => call({ name: 'click', input: { x, y: 100 } });
+  const waited = (delays: number[]) => delays.reduce((a, b) => a + b, 0);
+
+  it('sends the frame as soon as the screen has changed and held still, without capturing it again', async () => {
+    // The user's screenshot, then: unchanged, changed, changing, then still.
+    const seq = [look(0), look(0), look(60), look(120), look(120), look(120), look(120)];
+    let n = 0;
+    const h = harness({ screenAccess: true, actionsEnabled: true }, [click(), end('done')], 1, undefined, () => seq[Math.min(n++, seq.length - 1)]!, undefined, { glance: true });
+    const stop = h.approve('once');
+    await h.agent.send('press it');
+    stop();
+    const result = h.log.results[0]![0]!;
+    expect(result.image).toBeTruthy();
+    expect(result.text).not.toMatch(/exactly as it did/);
+    // Well under the old fixed 250 ms wait, and the settled look is the one encoded, with the click ring.
+    expect(waited(h.log.delays)).toBeLessThan(250);
+    expect(h.log.marks.at(-1)).toEqual({ x: 201, y: 201 });
+    // The user's screenshot is a full capture; after that, only the settled frame is encoded.
+    expect(h.log.captures).toBe(1);
+    expect(h.log.encoded).toBe(1);
+  });
+
+  it('gives a slow app as long as before, then reports a click that changed nothing', async () => {
+    const h = harness({ screenAccess: true, actionsEnabled: true }, [click(), end('done')], 1, undefined, () => look(7), undefined, { glance: true });
+    const stop = h.approve('once');
+    await h.agent.send('press it');
+    stop();
+    expect(h.log.results[0]![0]!.text).toMatch(/looks exactly as it did before the click/);
+    // 250 ms plus the 400 ms second look of the fixed waits: never less patient than before.
+    expect(waited(h.log.delays)).toBeGreaterThanOrEqual(650);
+    expect(waited(h.log.delays)).toBeLessThan(700);
+  });
+
+  it('does not wait for ever on a screen that never stops moving', async () => {
+    let n = 0;
+    const h = harness({ screenAccess: true, actionsEnabled: true }, [click(), end('done')], 1, undefined, () => look((n++ * 40) % 250), undefined, { glance: true });
+    const stop = h.approve('once');
+    await h.agent.send('press it');
+    stop();
+    expect(h.log.results[0]![0]!.image).toBeTruthy();
+    expect(waited(h.log.delays)).toBeLessThanOrEqual(1000);
+  });
+
+  it('checks the target before a click with a quick look, and encodes a picture only when it refuses', async () => {
+    const h = harness({ screenAccess: true, actionsEnabled: true }, [click(), end('done')], 1, undefined, () => look(7), undefined, { glance: true });
+    const stop = h.approve('once');
+    await h.agent.send('press it');
+    stop();
+    expect(h.performed).toHaveLength(1);
+    // One quick look before the click, then the settling looks; only the final frame is encoded.
+    expect(h.log.glances).toBeGreaterThan(2);
+    expect(h.log.encoded).toBe(1);
+  });
+
+  it('wait_for_change notices a change within a tenth of a second and sends the settled frame', async () => {
+    let n = 0;
+    const h = harness({ screenAccess: true }, [call({ name: 'wait_for_change', input: {} }), end('saw it')], 1, undefined, () => (n++ < 2 ? look(0) : look(90)), undefined, { glance: true });
+    await h.agent.send('tell me when it changes');
+    const result = h.log.results[0]![0]!;
+    expect(result.text).toMatch(/^The screen changed/);
+    expect(result.image).toBeTruthy();
+    expect(Math.max(...h.log.delays)).toBeLessThanOrEqual(100);
+    expect(h.log.encoded).toBe(1);
+  });
+});
+

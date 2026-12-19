@@ -66,6 +66,11 @@ jobs:
           npm run e2e
         env:
           HOVER_E2E_SHOTS: e2e-shots
+      # TEMPORARY: the same run with the old fixed waits, to compare timings. Removed before merging.
+      - name: End-to-end with the old fixed waits (timing comparison)
+        run: npm run e2e
+        env:
+          HOVER_E2E_FIXED_WAITS: '1'
       - uses: actions/upload-artifact@v7
         if: always()
         # Screenshots are a debugging aid: a full artifact quota must not fail the build.
