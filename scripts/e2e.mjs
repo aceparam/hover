@@ -74,7 +74,7 @@ let draftAt = 0;
 app.process().stderr?.on('data', (d) =>
   String(d)
     .split('\n')
-    .map((l) => /^\[timing\] (\w+) (\d+)/.exec(l.trim()))
+    .map((l) => /^\[timing\] ([\w-]+) (\d+)/.exec(l.trim()))
     .filter(Boolean)
     .forEach(([, what, ms]) => (timings[what] ??= []).push(Number(ms))),
 );
@@ -525,7 +525,7 @@ $p = 0; [void][W.F]::GetWindowThreadProcessId([W.F]::GetForegroundWindow(), [ref
 } finally {
   const median = (list) => [...list].sort((a, b) => a - b)[Math.floor(list.length / 2)];
   for (const [what, list] of Object.entries(timings)) {
-    console.log(`timing ${what}: ${list.length} times, median ${median(list)} ms, total ${list.reduce((a, b) => a + b, 0)} ms`);
+    console.log(`timing ${what}: ${list.length} times, median ${median(list)} ms, total ${list.reduce((a, b) => a + b, 0)} ms (${list.join(', ')})`);
   }
   await app.close().catch(() => undefined);
   liveHttp.close();

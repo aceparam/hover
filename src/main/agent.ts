@@ -45,8 +45,11 @@ export interface AgentDeps {
   platform: NodeJS.Platform;
   delay?(ms: number): Promise<void>;
   /** How long something took, for the opt-in diagnostics log. Never any content. */
-  timing?(what: 'model' | 'look' | 'action' | 'settle', ms: number): void;
+  timing?(what: 'model' | 'look' | 'action' | 'settle' | SettleEnd, ms: number): void;
 }
+
+/** How the wait after an action ended: the screen changed and held still, never changed, or never stopped moving. */
+export type SettleEnd = 'settle-still' | 'settle-unchanged' | 'settle-moving';
 
 /** A screenshot as the agent receives it. */
 export interface Shot {
@@ -857,6 +860,7 @@ export class Agent {
           if (this.deps.glance) {
             const settled = await this.settle(before, this.pinnedDisplay, clicked ? SETTLE_MS + SECOND_LOOK_MS : SETTLE_MS, signal);
             this.deps.timing?.('settle', Date.now() - began);
+            if (settled.end) this.deps.timing?.(settled.end, Date.now() - began);
             shot = await this.lookAt(settled, mark);
           } else {
             // Without quick looks (Linux, where each capture hides Hover's window): fixed waits, as before.
@@ -925,7 +929,7 @@ export class Agent {
    * old fixed time. Returns early with the latest look when the screen is
    * still unchanged after limit ms, or still moving after SETTLE_MAX_MS.
    */
-  private async settle(before: Uint8Array | undefined, display: number | undefined, limit: number, signal: AbortSignal): Promise<GlanceResult> {
+  private async settle(before: Uint8Array | undefined, display: number | undefined, limit: number, signal: AbortSignal): Promise<GlanceResult & { end?: SettleEnd }> {
     if (!before) {
       await this.delay(SETTLE_MS);
       return this.glance(display);
@@ -959,7 +963,7 @@ export class Agent {
       }
       current = next;
     }
-    return current;
+    return { ...current, end: !changed ? 'settle-unchanged' : stillFor >= SETTLE_STILL_MS ? 'settle-still' : 'settle-moving' };
   }
 
   /** Remembers what the model is looking at, and says how to point at it. */
