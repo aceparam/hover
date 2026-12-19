@@ -174,16 +174,17 @@ const near = (a: { x: number; y: number }, b: { x: number; y: number }) => Math.
 
 /**
  * After an action Hover watches the screen instead of sleeping a fixed time:
- * the first look comes after SETTLE_FIRST_MS, then one every SETTLE_POLL_MS.
+ * the first look comes after SETTLE_FIRST_MS, then the next SETTLE_POLL_MS after
+ * each look ends (a look itself takes a few dozen milliseconds, which counts).
  * Once the screen has changed and then held still for SETTLE_STILL_MS, that
  * frame is sent to the model. When nothing changes, Hover gives up after
  * SETTLE_MS (plus SECOND_LOOK_MS after a click), which is the most it ever
  * waited before.
  */
 const SETTLE_MS = 250;
-const SETTLE_FIRST_MS = 40;
-const SETTLE_POLL_MS = 40;
-const SETTLE_STILL_MS = 80;
+const SETTLE_FIRST_MS = 20;
+const SETTLE_POLL_MS = 20;
+const SETTLE_STILL_MS = 60;
 /** Longest wait for a screen that keeps changing (a video, an animation) to hold still. */
 const SETTLE_MAX_MS = 900;
 
@@ -929,9 +930,17 @@ export class Agent {
       await this.delay(SETTLE_MS);
       return this.glance(display);
     }
-    const began = Date.now();
-    let waited = SETTLE_FIRST_MS;
-    await this.delay(SETTLE_FIRST_MS);
+    // Time is counted as the larger of the waits asked for and the clock, so a slow look counts in full.
+    let waited = 0;
+    let mark = Date.now();
+    const pass = async (ms: number): Promise<number> => {
+      await this.delay(ms);
+      const now = Date.now();
+      const step = Math.max(ms, now - mark);
+      mark = now;
+      return step;
+    };
+    waited += await pass(SETTLE_FIRST_MS);
     let current = await this.glance(display);
     let changed = sameLook(before, current.look) === false;
     let stillFor = 0;
@@ -939,14 +948,14 @@ export class Agent {
       if (changed && stillFor >= SETTLE_STILL_MS) break;
       if (!changed && waited >= limit) break;
       if (waited >= SETTLE_MAX_MS) break;
-      await this.delay(SETTLE_POLL_MS);
+      const step = await pass(SETTLE_POLL_MS);
+      waited += step;
       const next = await this.glance(display);
-      waited = Math.max(waited + SETTLE_POLL_MS, Date.now() - began);
       if (!changed) {
         changed = sameLook(before, next.look) === false;
         stillFor = 0;
       } else {
-        stillFor = sameLook(current.look, next.look) === false ? 0 : stillFor + SETTLE_POLL_MS;
+        stillFor = sameLook(current.look, next.look) === false ? 0 : stillFor + step;
       }
       current = next;
     }
@@ -1044,11 +1053,16 @@ export class Agent {
     let stillFor = 0;
     let settling = 0;
     if (!current) current = await this.glance(this.lastDisplay);
+    let mark = Date.now();
     while (base && !signal.aborted && stillFor < still && settling < WATCH_SETTLE_MS) {
       await this.delay(poll);
       const next = await this.glance(this.lastDisplay);
-      stillFor = sameLook(current.look, next.look) === false ? 0 : stillFor + poll;
-      settling += poll;
+      // The time a look takes counts too.
+      const now = Date.now();
+      const step = Math.max(poll, now - mark);
+      mark = now;
+      stillFor = sameLook(current.look, next.look) === false ? 0 : stillFor + step;
+      settling += step;
       current = next;
     }
     return { shot: await this.lookAt(current, undefined), waited };
