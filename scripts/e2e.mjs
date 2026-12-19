@@ -62,6 +62,8 @@ const app = await electron.launch({
   env: { ...process.env, HOVER_E2E: '1', HOVER_E2E_FAKE: '1', HOVER_USER_DATA: path.join(tmp, 'data'), HOVER_E2E_LIVE_URL: `http://127.0.0.1:${liveHttp.address().port}` },
 });
 let failed = false;
+// How long each part of a step took (model, action, settling after it, screenshot), summed up at the end.
+const timings = {};
 try {
   const page = await app.firstWindow();
 page.on('console', (m) => m.type() === 'error' && console.error('[app]', m.text().slice(0, 300)));
@@ -69,6 +71,13 @@ app.process().stderr?.on('data', (d) => String(d).split('\n').filter((l) => l.st
 const drafts = [];
 app.process().stderr?.on('data', (d) => String(d).split('\n').filter((l) => l.startsWith('[draft]')).forEach((l) => (drafts.push(l.slice(8).trim()), (draftAt = Date.now()))));
 let draftAt = 0;
+app.process().stderr?.on('data', (d) =>
+  String(d)
+    .split('\n')
+    .map((l) => /^\[timing\] ([\w-]+) (\d+)/.exec(l.trim()))
+    .filter(Boolean)
+    .forEach(([, what, ms]) => (timings[what] ??= []).push(Number(ms))),
+);
 page.on('pageerror', (e) => console.error('[app]', e.message));
   page.on('pageerror', (e) => {
     failed = true;
@@ -514,6 +523,10 @@ $p = 0; [void][W.F]::GetWindowThreadProcessId([W.F]::GetForegroundWindow(), [ref
   failed = true;
   console.error(err);
 } finally {
+  const median = (list) => [...list].sort((a, b) => a - b)[Math.floor(list.length / 2)];
+  for (const [what, list] of Object.entries(timings)) {
+    console.log(`timing ${what}: ${list.length} times, median ${median(list)} ms, total ${list.reduce((a, b) => a + b, 0)} ms (${list.join(', ')})`);
+  }
   await app.close().catch(() => undefined);
   liveHttp.close();
   fs.rmSync(tmp, { recursive: true, force: true });

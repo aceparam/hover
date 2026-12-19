@@ -52,7 +52,17 @@ async function activeWindow(): Promise<Electron.Rectangle | null> {
   }
 }
 
-export async function captureScreen(win: BrowserWindow | null, options: CaptureOptions = {}): Promise<Capture> {
+/** A display as captured, before it is cropped, marked and encoded for the model. */
+interface Grab {
+  thumb: Electron.NativeImage;
+  bounds: Rect;
+  region: Rect | null;
+  limit?: ImageLimit;
+  display: { index: number; count: number };
+  look?: Uint8Array;
+}
+
+async function grab(win: BrowserWindow | null, options: CaptureOptions): Promise<Grab> {
   const all = screen.getAllDisplays();
   const ordered = orderDisplays(all);
   const index = chooseDisplay(ordered, {
@@ -97,21 +107,35 @@ export async function captureScreen(win: BrowserWindow | null, options: CaptureO
   if (found < 0) throw new UserFacingError('Hover could not tell which display it captured. Try again with the pointer on the display you are working on.');
   const thumb = sources[found]!.thumbnail;
   if (thumb.isEmpty()) throw new UserFacingError(screenPermissionHelp());
-  const whole = thumb;
+  let look: Uint8Array | undefined;
+  if (options.look && !region) {
+    try {
+      look = greyCopy(thumb.resize({ width: LOOK_WIDTH, quality: 'good' }).toBitmap());
+    } catch {
+      /* without it the change check is simply skipped */
+    }
+  }
+  return { thumb, bounds: display.bounds, region, limit: options.limit, display: { index: index + 1, count: ordered.length }, look };
+}
+
+/** Crops, marks and encodes a grabbed display into the picture sent to the model. */
+function finish(g: Grab, options: { mark?: { x: number; y: number }; quality?: number }): Capture {
+  const thumb = g.thumb;
   let shown = thumb;
-  let bounds: Rect = display.bounds;
+  let bounds: Rect = g.bounds;
+  const region = g.region;
   if (region) {
     const got = thumb.getSize();
-    const kx = got.width / display.bounds.width;
-    const ky = got.height / display.bounds.height;
+    const kx = got.width / g.bounds.width;
+    const ky = got.height / g.bounds.height;
     const cut = {
-      x: Math.round((region.x - display.bounds.x) * kx),
-      y: Math.round((region.y - display.bounds.y) * ky),
+      x: Math.round((region.x - g.bounds.x) * kx),
+      y: Math.round((region.y - g.bounds.y) * ky),
       width: Math.max(1, Math.round(region.width * kx)),
       height: Math.max(1, Math.round(region.height * ky)),
     };
     // Enlarged up to four times, but never beyond what the model takes without resizing it again.
-    const target = capSize(fitSize(cut.width * 4, cut.height * 4), options.limit);
+    const target = capSize(fitSize(cut.width * 4, cut.height * 4), g.limit);
     shown = thumb.crop(cut).resize({ width: target.width, height: target.height, quality: 'best' });
     bounds = region;
     if (shown.isEmpty()) throw new UserFacingError('Hover could not enlarge that part of the screen.');
@@ -134,21 +158,64 @@ export async function captureScreen(win: BrowserWindow | null, options: CaptureO
       /* the plain screenshot is still useful */
     }
   }
-  let look: Uint8Array | undefined;
-  if (options.look && !region) {
-    try {
-      look = greyCopy(whole.resize({ width: LOOK_WIDTH, quality: 'good' }).toBitmap());
-    } catch {
-      /* without it the change check is simply skipped */
-    }
-  }
   return {
     image: { mediaType: 'image/jpeg', base64: picture.toJPEG(options.quality ?? 80).toString('base64') },
     frame,
     marked,
-    look,
-    display: { index: index + 1, count: ordered.length },
+    look: g.look,
+    display: g.display,
   };
+}
+
+export async function captureScreen(win: BrowserWindow | null, options: CaptureOptions = {}): Promise<Capture> {
+  return finish(await grab(win, options), options);
+}
+
+/** A quick look at a display: only the small grey copy, with the picture itself encoded later if it is wanted. */
+export interface Glance {
+  look?: Uint8Array;
+  /** The full screenshot of exactly this moment, as captureScreen would have made it. */
+  shot(mark?: { x: number; y: number }): Capture;
+}
+
+/**
+ * Captures a display without encoding it: cheap enough to repeat every few
+ * dozen milliseconds while waiting for the screen to settle. The look is made
+ * exactly as captureScreen makes it, so the two can be compared. When the
+ * settled frame is wanted, shot() encodes it without capturing again.
+ */
+export async function glanceScreen(win: BrowserWindow | null, options: Omit<CaptureOptions, 'region' | 'look' | 'mark' | 'keepWindow'> = {}): Promise<Glance> {
+  await hideWhileWatching(win);
+  const g = await grab(win, { ...options, look: true, keepWindow: true });
+  return { look: g.look, shot: (mark) => finish(g, { mark, quality: options.quality }) };
+}
+
+/** How long Hover's window stays hidden after the last quick look on Linux. */
+const WATCH_HIDE_MS = 300;
+let watchTimer: ReturnType<typeof setTimeout> | null = null;
+let hiddenForWatch = false;
+
+/**
+ * Linux has no way to leave Hover's window out of a capture, so it is hidden.
+ * Quick looks come a few dozen milliseconds apart: the window stays hidden
+ * until they stop, instead of blinking (and waiting for it to vanish) for each.
+ * A window the user had hidden themselves is never shown.
+ */
+async function hideWhileWatching(win: BrowserWindow | null): Promise<void> {
+  if (process.platform !== 'linux' || !win || win.isDestroyed()) return;
+  if (watchTimer) clearTimeout(watchTimer);
+  watchTimer = null;
+  if (win.isVisible()) {
+    win.hide();
+    hiddenForWatch = true;
+    await delay(150);
+  }
+  if (!hiddenForWatch) return;
+  watchTimer = setTimeout(() => {
+    watchTimer = null;
+    hiddenForWatch = false;
+    if (!win.isDestroyed()) win.showInactive();
+  }, WATCH_HIDE_MS);
 }
 
 /** The part of a rectangle that lies inside another, at least one point wide and high. */

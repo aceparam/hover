@@ -5,7 +5,7 @@ import { inputControlStatus, listElements, perform, releaseKeyboard, shutDown, w
 import { Agent, type ScreenTarget } from './agent';
 import { OAuthError, OpenAIOAuth, signedOut } from './auth/openai-oauth';
 import { barBounds, BAR_MIN_HEIGHT } from './bar';
-import { captureScreen } from './capture';
+import { captureScreen, glanceScreen } from './capture';
 import { LiveSession } from './live';
 import { FakeProvider } from './providers/fake';
 import { ProviderRegistry } from './providers';
@@ -529,12 +529,18 @@ if (!app.requestSingleInstanceLock()) {
         }
       },
       capture: (display, mark, limit, region) => captureScreen(win, { display, mark, limit, region, look: true }),
+      // Quick looks let Hover watch the screen settle after an action instead of sleeping a fixed time.
+      // HOVER_E2E_FIXED_WAITS turns them off, to compare with the old fixed waits.
+      glance: process.env.HOVER_E2E_FIXED_WAITS ? undefined : (display, limit) => glanceScreen(win, { display, limit }),
       perform: performAction,
       openUrl: (url) => shell.openExternal(url),
       releaseFocus,
       elements: screenTargets,
       cursor: () => screen.getCursorScreenPoint(),
-    timing: (what, ms) => diagnostics.log('timing', { what, ms }),
+      timing: (what, ms) => {
+        diagnostics.log('timing', { what, ms });
+        if (process.env.HOVER_E2E) console.error(`[timing] ${what} ${ms}`);
+      },
       platform: process.platform,
     });
 

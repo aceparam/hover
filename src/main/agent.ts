@@ -20,7 +20,13 @@ export interface AgentDeps {
   emit(event: ChatEvent): void;
   /** Captures a display: the given one (1 = leftmost), else the one the user is working on. */
   /** With a region (desktop points), only that part is shown, enlarged. look is a small grey copy for telling whether the screen changed. */
-  capture(display?: number, mark?: { x: number; y: number }, limit?: ImageLimit, region?: Region): Promise<{ image: ImageData; frame: ScreenFrame; display?: { index: number; count: number }; marked?: boolean; look?: Uint8Array }>;
+  capture(display?: number, mark?: { x: number; y: number }, limit?: ImageLimit, region?: Region): Promise<Shot>;
+  /**
+   * A quick look at a display, without encoding a picture: cheap enough to
+   * repeat while waiting for the screen to settle. shot() then encodes that
+   * same moment. Where this is missing, every look is a full capture.
+   */
+  glance?(display?: number, limit?: ImageLimit): Promise<GlanceResult>;
   /** Performs a mouse/keyboard action. Coordinates are desktop points. */
   /** May resolve with the title of the window that received keystrokes. */
   perform(action: InputAction): Promise<string | void>;
@@ -39,7 +45,25 @@ export interface AgentDeps {
   platform: NodeJS.Platform;
   delay?(ms: number): Promise<void>;
   /** How long something took, for the opt-in diagnostics log. Never any content. */
-  timing?(what: 'model' | 'look' | 'action', ms: number): void;
+  timing?(what: 'model' | 'look' | 'action' | 'settle' | SettleEnd, ms: number): void;
+}
+
+/** How the wait after an action ended: the screen changed and held still, never changed, or never stopped moving. */
+export type SettleEnd = 'settle-still' | 'settle-unchanged' | 'settle-moving';
+
+/** A screenshot as the agent receives it. */
+export interface Shot {
+  image: ImageData;
+  frame: ScreenFrame;
+  display?: { index: number; count: number };
+  marked?: boolean;
+  look?: Uint8Array;
+}
+
+/** A look at the screen whose picture is only encoded when it is wanted. */
+export interface GlanceResult {
+  look?: Uint8Array;
+  shot(mark?: { x: number; y: number }): Shot | Promise<Shot>;
 }
 
 /** A control Hover can click without the model estimating where it is. */
@@ -132,11 +156,15 @@ export function systemPrompt(platform: NodeJS.Platform, opts: { screen: boolean;
 const MAX_BATCH = 8;
 /** How far the pointer may be from where Hover left it before that counts as the user moving it. */
 const TAKEOVER_DISTANCE = 12;
-/** A second look this long after a click that seemed to change nothing, for apps that react slowly. */
+/** Extra time after a click that seemed to change nothing, for apps that react slowly. */
 const SECOND_LOOK_MS = 400;
-/** How often wait_for_change looks at the screen, and how long it then gives the change to finish. */
-const WATCH_MS = 250;
-const WATCH_SETTLE_MS = 200;
+/** How often wait_for_change looks at the screen. */
+const WATCH_MS = 100;
+/** Most time given to a change to finish once wait_for_change has seen it start. */
+const WATCH_SETTLE_MS = 800;
+/** The same, where every look is a full capture. */
+const WATCH_SLOW_MS = 250;
+const WATCH_SLOW_SETTLE_MS = 200;
 
 /** An action that was not carried out, with a fresh screenshot for the model to aim on. */
 class Refused extends Error {
@@ -147,8 +175,21 @@ class Refused extends Error {
 
 const near = (a: { x: number; y: number }, b: { x: number; y: number }) => Math.abs(a.x - b.x) <= 4 && Math.abs(a.y - b.y) <= 4;
 
-/** Time given to the screen to react to an action before it is photographed for the model. */
+/**
+ * After an action Hover watches the screen instead of sleeping a fixed time:
+ * the first look comes after SETTLE_FIRST_MS, then the next SETTLE_POLL_MS after
+ * each look ends (a look itself takes a few dozen milliseconds, which counts).
+ * Once the screen has changed and then held still for SETTLE_STILL_MS, that
+ * frame is sent to the model. When nothing changes, Hover gives up after
+ * SETTLE_MS (plus SECOND_LOOK_MS after a click), which is the most it ever
+ * waited before.
+ */
 const SETTLE_MS = 250;
+const SETTLE_FIRST_MS = 20;
+const SETTLE_POLL_MS = 20;
+const SETTLE_STILL_MS = 60;
+/** Longest wait for a screen that keeps changing (a video, an animation) to hold still. */
+const SETTLE_MAX_MS = 900;
 
 /** What a turn needs once the user's message is in the conversation. */
 interface Turn {
@@ -810,15 +851,26 @@ export class Agent {
       const last = [...results].reverse().find((r) => !r.isError);
       if (last) {
         try {
-          await this.delay(SETTLE_MS);
           const before = this.lastLook;
           const clicked = this.batchClick as { x: number; y: number } | undefined;
           const mark = this.lastClick;
-          let shot = await this.look(this.pinnedDisplay, mark);
-          // Some apps take a moment to react: look once more before concluding that nothing happened.
-          if (clicked && sameLook(before, shot.look) === true) {
-            await this.delay(SECOND_LOOK_MS);
+          // Some apps take a moment to react: after a click, wait longer before concluding that nothing happened.
+          const began = Date.now();
+          let shot: Awaited<ReturnType<Agent['look']>>;
+          if (this.deps.glance) {
+            const settled = await this.settle(before, this.pinnedDisplay, clicked ? SETTLE_MS + SECOND_LOOK_MS : SETTLE_MS, signal);
+            this.deps.timing?.('settle', Date.now() - began);
+            if (settled.end) this.deps.timing?.(settled.end, Date.now() - began);
+            shot = await this.lookAt(settled, mark);
+          } else {
+            // Without quick looks (Linux, where each capture hides Hover's window): fixed waits, as before.
+            await this.delay(SETTLE_MS);
             shot = await this.look(this.pinnedDisplay, mark);
+            if (clicked && sameLook(before, shot.look) === true) {
+              await this.delay(SECOND_LOOK_MS);
+              shot = await this.look(this.pinnedDisplay, mark);
+            }
+            this.deps.timing?.('settle', Date.now() - began);
           }
           const how = this.seen(shot);
           last.image = shot.image;
@@ -854,6 +906,64 @@ export class Agent {
     ]);
     this.deps.timing?.('look', Date.now() - began);
     return { ...shot, elements };
+  }
+
+  /** A cheap look at a display; where the platform has none, a full capture stands in for it. */
+  private async glance(display: number | undefined): Promise<GlanceResult> {
+    if (this.deps.glance) return this.deps.glance(display, this.imageLimit);
+    const shot = await this.deps.capture(display, undefined, this.imageLimit);
+    return { look: shot.look, shot: (mark) => (mark ? this.deps.capture(display, mark, this.imageLimit) : shot) };
+  }
+
+  /** The screenshot of a glance, with the front window's controls read at the same moment. */
+  private async lookAt(g: GlanceResult, mark: { x: number; y: number } | undefined) {
+    const began = Date.now();
+    const [shot, elements] = await Promise.all([g.shot(mark), this.useElements ? this.deps.elements!().catch(() => null) : null]);
+    this.deps.timing?.('look', Date.now() - began);
+    return { ...shot, elements };
+  }
+
+  /**
+   * Watches the screen after an action until it has reacted and holds still,
+   * and returns that moment. With nothing to compare against, it waits the
+   * old fixed time. Returns early with the latest look when the screen is
+   * still unchanged after limit ms, or still moving after SETTLE_MAX_MS.
+   */
+  private async settle(before: Uint8Array | undefined, display: number | undefined, limit: number, signal: AbortSignal): Promise<GlanceResult & { end?: SettleEnd }> {
+    if (!before) {
+      await this.delay(SETTLE_MS);
+      return this.glance(display);
+    }
+    // Time is counted as the larger of the waits asked for and the clock, so a slow look counts in full.
+    let waited = 0;
+    let mark = Date.now();
+    const pass = async (ms: number): Promise<number> => {
+      await this.delay(ms);
+      const now = Date.now();
+      const step = Math.max(ms, now - mark);
+      mark = now;
+      return step;
+    };
+    waited += await pass(SETTLE_FIRST_MS);
+    let current = await this.glance(display);
+    let changed = sameLook(before, current.look) === false;
+    let stillFor = 0;
+    while (!signal.aborted) {
+      if (changed && stillFor >= SETTLE_STILL_MS) break;
+      if (!changed && waited >= limit) break;
+      if (waited >= SETTLE_MAX_MS) break;
+      const step = await pass(SETTLE_POLL_MS);
+      waited += step;
+      const next = await this.glance(display);
+      if (!changed) {
+        changed = sameLook(before, next.look) === false;
+        stillFor = 0;
+      } else {
+        stillFor = sameLook(current.look, next.look) === false ? 0 : stillFor + step;
+      }
+      current = next;
+    }
+    return { ...current, end: !changed ? 'settle-unchanged' : stillFor >= SETTLE_STILL_MS ? 'settle-still' : 'settle-moving' };
   }
 
   /** Remembers what the model is looking at, and says how to point at it. */
@@ -905,17 +1015,18 @@ export class Agent {
       this.staleAt = undefined;
       return;
     }
-    let fresh: Awaited<ReturnType<AgentDeps['capture']>>;
+    let quick: GlanceResult;
     try {
-      fresh = await this.deps.capture(this.lastDisplay, undefined, this.imageLimit);
+      quick = await this.glance(this.lastDisplay);
     } catch {
       return;
     }
     const b = frame.bounds;
-    if (before.length % LOOK_WIDTH !== 0 || patchSame(before, fresh.look, (p.x - b.x) / b.width, (p.y - b.y) / b.height) !== false) return;
+    if (before.length % LOOK_WIDTH !== 0 || patchSame(before, quick.look, (p.x - b.x) / b.width, (p.y - b.y) / b.height) !== false) return;
     this.staleAt = p;
-    const elements = this.useElements ? await this.deps.elements!().catch(() => null) : null;
-    const how = this.seen({ ...fresh, elements });
+    // Only now, when the model needs to see it, is the picture encoded.
+    const fresh = await this.lookAt(quick, undefined);
+    const how = this.seen(fresh);
     throw new Refused(`Not clicked: the screen around that point changed after the screenshot you aimed on. The attached screenshot shows it as it is now. ${how}\nFind the target again on this picture. If it is still in the same place, repeat the click.`, fresh.image);
   }
 
@@ -926,26 +1037,39 @@ export class Agent {
   private async waitForChange(limit: number, signal: AbortSignal): Promise<{ shot: Awaited<ReturnType<Agent['look']>> | null; waited: number }> {
     const base = this.lastLook;
     const began = Date.now();
+    // Quick looks can be taken often; full captures (Linux hides Hover's window for each) only now and then.
+    const quick = Boolean(this.deps.glance);
+    const every = quick ? WATCH_MS : WATCH_SLOW_MS;
+    const poll = quick ? SETTLE_POLL_MS : WATCH_SLOW_SETTLE_MS;
+    const still = quick ? SETTLE_STILL_MS : WATCH_SLOW_SETTLE_MS;
     let waited = 0;
     let changed = !base;
+    let current: GlanceResult | null = null;
     while (!changed) {
-      const now = await this.deps.capture(this.lastDisplay, undefined, this.imageLimit);
-      changed = sameLook(base, now.look) === false;
+      current = await this.glance(this.lastDisplay);
+      changed = sameLook(base, current.look) === false;
       if (changed) break;
       if (waited >= limit || signal.aborted) return { shot: null, waited };
-      await this.delay(WATCH_MS);
-      waited = Math.max(waited + WATCH_MS, Date.now() - began);
+      await this.delay(every);
+      waited = Math.max(waited + every, Date.now() - began);
     }
-    // A change is often still in motion (a piece sliding, a page painting): look until two looks agree.
-    let shot = await this.look(this.lastDisplay, undefined);
-    for (let i = 0; i < 4 && base && !signal.aborted; i++) {
-      await this.delay(WATCH_SETTLE_MS);
-      const next = await this.deps.capture(this.lastDisplay, undefined, this.imageLimit);
-      const still = sameLook(shot.look, next.look) !== false;
-      shot = { ...next, elements: shot.elements };
-      if (still) break;
+    // A change is often still in motion (a piece sliding, a page painting): look until it holds still.
+    let stillFor = 0;
+    let settling = 0;
+    if (!current) current = await this.glance(this.lastDisplay);
+    let mark = Date.now();
+    while (base && !signal.aborted && stillFor < still && settling < WATCH_SETTLE_MS) {
+      await this.delay(poll);
+      const next = await this.glance(this.lastDisplay);
+      // The time a look takes counts too.
+      const now = Date.now();
+      const step = Math.max(poll, now - mark);
+      mark = now;
+      stillFor = sameLook(current.look, next.look) === false ? 0 : stillFor + step;
+      settling += step;
+      current = next;
     }
-    return { shot, waited };
+    return { shot: await this.lookAt(current, undefined), waited };
   }
 
   /** Stops a click that has already been made twice with nothing changing on screen. */
