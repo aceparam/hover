@@ -37,6 +37,8 @@ describe('key combos', () => {
     expect(parseCombo('Cmd+Shift+T')).toEqual({ modifiers: ['cmd', 'shift'], key: 't' });
     expect(parseCombo('control+return')).toEqual({ modifiers: ['ctrl'], key: 'enter' });
     expect(parseCombo('esc')).toEqual({ modifiers: [], key: 'escape' });
+    expect(() => parseCombo('win')).toThrow(/open_app/);
+    expect(() => parseCombo('ctrl+shift')).toThrow(/no key to press/);
     expect(parseCombo('ctrl++')).toEqual({ modifiers: ['ctrl'], key: '+' });
   });
   it('rejects nonsense', () => {
@@ -105,6 +107,13 @@ describe('input drivers', () => {
     expect(win).toContain('[HoverInput]::Click(7, 8, $false, 1,');
     const keys = Buffer.from(buildCommand('win32', { type: 'keys', combo: parseCombo('ctrl+shift+s') }).args.at(-1)!, 'base64').toString('utf16le');
     expect(keys).toContain('[HoverInput]::Chord([int[]]@(17,16), [HoverInput]::CharKey([char]115))');
+  });
+  it('starts Windows apps by name, falling back to the Start menu, with the name passed as data', () => {
+    const script = Buffer.from(buildCommand('win32', { type: 'openApp', name: "Bob's App" }).args.at(-1)!, 'base64').toString('utf16le');
+    expect(script).toContain("$HoverApp = 'Bob''s App'");
+    expect(script).toContain('Get-StartApps');
+    expect(script).toContain("Start-Process -FilePath ('shell:AppsFolder\\' + $HoverFound.AppID)");
+    expect(script).not.toContain("'Bob's App'");
   });
   it('refuses app names that are not plain names on Linux', () => {
     expect(() => buildCommand('linux', { type: 'openApp', name: 'x; rm -rf ~' })).toThrow();

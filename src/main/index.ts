@@ -5,7 +5,7 @@ import { inputControlStatus, listElements, onFocusResult, perform, releaseKeyboa
 import { Agent, type ScreenTarget } from './agent';
 import { OAuthError, OpenAIOAuth, signedOut } from './auth/openai-oauth';
 import { barBounds, BAR_MIN_HEIGHT } from './bar';
-import { captureScreen, glanceScreen } from './capture';
+import { captureScreen, captureSpeeds, compareCaptures, glanceScreen } from './capture';
 import { LiveSession } from './live';
 import { FakeProvider } from './providers/fake';
 import { ProviderRegistry } from './providers';
@@ -551,6 +551,11 @@ if (!app.requestSingleInstanceLock()) {
       timing: (what, ms, tool) => {
         diagnostics.log('timing', { what, ms, tool });
         if (process.env.HOVER_E2E) console.error(`[timing] ${what} ${ms}`);
+        // After each step: how long each way of taking a screenshot has been taking on this computer.
+        if (what === 'step') {
+          const speeds = captureSpeeds();
+          if (speeds.quick !== undefined || speeds.electron !== undefined) diagnostics.log('capture-speeds', { quick: speeds.quick && Math.round(speeds.quick), electron: speeds.electron && Math.round(speeds.electron) });
+        }
       },
       platform: process.platform,
     });
@@ -579,6 +584,17 @@ if (!app.requestSingleInstanceLock()) {
       if (free) store.updateSettings({ hotkey: free });
     }
     win.once('ready-to-show', showWindow);
+    // End-to-end test on Windows: the quick screenshot must leave Hover's own window out, as Electron's does.
+    if (process.env.HOVER_E2E && process.platform === 'win32') {
+      win.once('show', () =>
+        setTimeout(() => {
+          if (!win || win.isDestroyed()) return;
+          void compareCaptures(win)
+            .then((r) => console.error(r ? `[shotcheck] quick=${r.quickMs} electron=${r.electronMs} diff=${r.diff.toFixed(1)}` : '[shotcheck] none'))
+            .catch((err) => console.error(`[shotcheck] failed ${err instanceof Error ? err.message : String(err)}`));
+        }, 3000),
+      );
+    }
     // Shortly after start, then once a day while Hover stays running.
     setTimeout(() => void lookForUpdate(), E2E ? 0 : 8000);
     setInterval(() => void lookForUpdate(), UPDATE_EVERY_MS).unref();
