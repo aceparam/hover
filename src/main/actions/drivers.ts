@@ -692,7 +692,14 @@ const windowsHost = new WindowsHost();
 
 /** Starts the Windows input helper ahead of the first action. Safe to call repeatedly; does nothing elsewhere. */
 export function warmUp(platform: NodeJS.Platform = process.platform): void {
-  if (platform === 'win32' && !windowsHost.broken) void windowsHost.start().catch(() => undefined);
+  if (platform !== 'win32' || windowsHost.broken) return;
+  // The first read of a window's controls loads UI Automation, which takes one to two seconds.
+  // Doing one read now, and throwing it away, keeps that wait off the user's first request.
+  const pid = process.pid;
+  void windowsHost
+    .start()
+    .then(() => windowsHost.run(`if ($HoverSeeOk) { [void][HoverSee]::List([HoverInput]::Front(${pid}), ${pid}, 5, 1500) }\n`))
+    .catch(() => undefined);
 }
 
 /**
