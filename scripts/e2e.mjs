@@ -64,6 +64,8 @@ const app = await electron.launch({
 let failed = false;
 // How long each part of a step took (model, action, settling after it, screenshot), summed up at the end.
 const timings = {};
+// How each keyboard hand-back went (Windows): kept, handed-back, refused or no-app.
+const focusResults = {};
 try {
   const page = await app.firstWindow();
 page.on('console', (m) => m.type() === 'error' && console.error('[app]', m.text().slice(0, 300)));
@@ -78,8 +80,6 @@ app.process().stderr?.on('data', (d) =>
     .filter(Boolean)
     .forEach(([, what, ms]) => (timings[what] ??= []).push(Number(ms))),
 );
-// How each keyboard hand-back went (Windows): kept, handed-back, refused or no-app.
-const focusResults = {};
 app.process().stderr?.on('data', (d) =>
   String(d)
     .split('\n')
