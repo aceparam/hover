@@ -48,6 +48,19 @@ describe('checking a position click against the listed controls', () => {
     expect(checkClick('Archive', { x: 10, y: 10 }, [{ kind: 'button', name: 'Delete' }]).verdict).toBe('unknown');
   });
 
+  it('stops a click that lands just outside the one control with exactly that name', () => {
+    // Archive spans x 500-579, y 30-69, inside the Inbox row (x 0-599). 21 points to the right of it is on nothing listed.
+    expect(checkClick('Archive', { x: 600, y: 50 }, list)).toEqual({ verdict: 'near', matches: [2], off: 21 });
+    // Too far away to be a near miss, or the name is not exactly one listed control's.
+    expect(checkClick('Archive', { x: 640, y: 50 }, list).verdict).toBe('unknown');
+    expect(checkClick('Arch', { x: 600, y: 50 }, list).verdict).toBe('unknown');
+    const twice = [at('button', 'OK', 0, 0), at('button', 'OK', 0, 200)];
+    expect(checkClick('OK', { x: 130, y: 10 }, twice).verdict).toBe('unknown');
+    expect(mismatchMessage('Archive', checkClick('Archive', { x: 600, y: 50 }, list), list)).toBe(
+      'Not clicked: that position is just outside the button "Archive" (item 2), about 21 points from its edge, so the click would most likely miss it. Click it with click_element 2, which hits its exact middle. Nothing was clicked.',
+    );
+  });
+
   it('treats the right and bottom edges as outside the control', () => {
     const pair = [at('button', 'Delete', 400, 30, 80, 40), at('button', 'Archive', 0, 300)];
     expect(checkClick('Archive', { x: 480, y: 50 }, pair).verdict).toBe('unknown');

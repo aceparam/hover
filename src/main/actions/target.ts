@@ -49,14 +49,27 @@ export interface ClickCheck {
   /**
    * match    — the point is on a listed control with that name
    * mismatch — the point is on a listed control with a different name
+   * near     — the point is on no listed control, just outside the one listed control with exactly that name
    * unknown  — no target, no list, nothing listed and named at the point, or no listed control with
    *            the target's name to point to instead; click as before
    */
-  verdict: 'match' | 'mismatch' | 'unknown';
+  verdict: 'match' | 'mismatch' | 'near' | 'unknown';
   /** On a mismatch: the 1-based list number of the control at the point. */
   found?: number;
   /** On a mismatch: the 1-based list numbers of the controls whose name matches the target, best first. */
   matches?: number[];
+  /** On a near miss: how far outside the control the point is, in desktop points. */
+  off?: number;
+}
+
+/** How far outside its control a click may land and still count as a near miss (desktop points). */
+export const NEAR_MISS = 40;
+
+/** Distance from a point to the nearest part of a rectangle; 0 inside. */
+function distance(r: Rect, x: number, y: number): number {
+  const dx = Math.max(r.x - x, 0, x - (r.x + r.width - 1));
+  const dy = Math.max(r.y - y, 0, y - (r.y + r.height - 1));
+  return Math.round(Math.hypot(dx, dy));
 }
 
 /**
@@ -72,7 +85,7 @@ export function checkClick(target: string | undefined, point: { x: number; y: nu
     .map((c, i) => ({ c, n: i + 1 }))
     .filter(({ c }) => c.bounds && c.bounds.width > 0 && c.bounds.height > 0 && inside(c.bounds, point.x, point.y))
     .sort((a, b) => a.c.bounds!.width * a.c.bounds!.height - b.c.bounds!.width * b.c.bounds!.height);
-  if (under.length === 0) return { verdict: 'unknown' };
+  if (under.length === 0) return nearMiss(target, point, list);
   if (under.some(({ c }) => labelMatches(target, c.name))) return { verdict: 'match' };
   const innermost = under[0]!;
   if (!normalize(innermost.c.name)) return { verdict: 'unknown' };
@@ -88,10 +101,29 @@ export function checkClick(target: string | undefined, point: { x: number; y: nu
   return { verdict: 'mismatch', found: innermost.n, matches };
 }
 
+/**
+ * A click that lands on nothing listed, a little outside the one listed control
+ * with exactly the target's name, is the model's aim being slightly off: on a
+ * real screen that click usually does nothing. It is stopped, never moved.
+ */
+function nearMiss(target: string, point: { x: number; y: number }, list: ListedControl[]): ClickCheck {
+  const t = normalize(target);
+  const same = list.map((c, i) => ({ c, n: i + 1 })).filter(({ c }) => c.bounds && c.bounds.width > 0 && c.bounds.height > 0 && normalize(c.name) === t);
+  if (same.length !== 1) return { verdict: 'unknown' };
+  const { c, n } = same[0]!;
+  const off = distance(c.bounds!, point.x, point.y);
+  return off > 0 && off <= NEAR_MISS ? { verdict: 'near', matches: [n], off } : { verdict: 'unknown' };
+}
+
 const quote = (name: string) => `"${name.replace(/["\n\r]/g, ' ').slice(0, 60)}"`;
 
 /** What the model is told when a position click is stopped. Names come from the list, numbers are its numbers. */
 export function mismatchMessage(target: string, check: ClickCheck, list: ListedControl[]): string {
+  if (check.verdict === 'near') {
+    const n = check.matches![0]!;
+    const c = list[n - 1]!;
+    return `Not clicked: that position is just outside the ${c.kind} ${quote(c.name)} (item ${n}), about ${check.off} points from its edge, so the click would most likely miss it. Click it with click_element ${n}, which hits its exact middle. Nothing was clicked.`;
+  }
   const found = list[(check.found ?? 0) - 1];
   const at = found ? `the ${found.kind} ${quote(found.name)} (item ${check.found})` : 'a different control';
   const options = (check.matches ?? []).slice(0, 3).map((n) => `item ${n}, the ${list[n - 1]!.kind} ${quote(list[n - 1]!.name)}`);
