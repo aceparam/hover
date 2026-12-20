@@ -49,6 +49,24 @@ export class Diagnostics {
     return this.file;
   }
 
+  /**
+   * Copies the log (with the previous file before it, when there is one) into a folder, named with the
+   * time, so the user can attach it to a bug report. Null when there is nothing to copy.
+   */
+  saveCopy(folder: string): string | null {
+    try {
+      const parts = [`${this.file}.1`, this.file].filter((f) => fs.existsSync(f)).map((f) => fs.readFileSync(f, 'utf8'));
+      if (!parts.join('').trim()) return null;
+      const stamp = this.now().toISOString().replace(/[:.]/g, '-');
+      const target = path.join(folder, `hover-diagnostics-${stamp}.log`);
+      fs.mkdirSync(folder, { recursive: true });
+      fs.writeFileSync(target, parts.join(''));
+      return target;
+    } catch {
+      return null;
+    }
+  }
+
   /** Keeps one previous file, so the log never grows past about 2 MB. */
   private rotate(): void {
     let size = 0;

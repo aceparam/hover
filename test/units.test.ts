@@ -431,6 +431,18 @@ describe('diagnostics log', () => {
     expect(fs.statSync(log.file).size).toBeLessThan(100);
   });
 
+  it('saves a copy, older file first, named with the time, and nothing when the log is empty', () => {
+    const log = new Diagnostics(dir(), () => true, () => new Date('2026-01-02T03:04:05Z'));
+    const out = dir();
+    expect(log.saveCopy(out)).toBeNull();
+    fs.mkdirSync(path.dirname(log.file), { recursive: true });
+    fs.writeFileSync(`${log.file}.1`, 'old\n');
+    log.log('start');
+    const saved = log.saveCopy(out)!;
+    expect(path.basename(saved)).toBe('hover-diagnostics-2026-01-02T03-04-05-000Z.log');
+    expect(fs.readFileSync(saved, 'utf8')).toBe('old\n2026-01-02T03:04:05.000Z start\n');
+  });
+
   it('creates an empty file to show when asked', () => {
     const log = new Diagnostics(path.join(dir(), 'logs'), () => false);
     expect(fs.existsSync(log.touch())).toBe(true);

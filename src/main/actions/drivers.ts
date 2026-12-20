@@ -232,8 +232,13 @@ public static class HoverInput {
   // What recent hand-overs of the keyboard saw and did, for diagnosing wrong-window reports.
   public static string Trace() { Note(trace); string h = history; history = ""; return h; }
 
+  // How the last keyboard hand-back went, for the diagnostics log: kept (the user's app already had the
+  // keyboard), handed-back, refused (Windows kept another window in front), no-app. Never a title.
+  public static string Focus = "";
+
   public static string Target(uint hoverPid) {
     hover = hoverPid;
+    Focus = "kept";
     IntPtr fg = GetForegroundWindow();
     if (trace.Length > 0) Note(trace);
     trace = "front=[" + Title(fg) + (fg != IntPtr.Zero && Owner(fg) == hoverPid ? " (Hover)" : "") + "] lastUsed=[" + (Usable(last) ? Title(last) : "none") + "]";
@@ -247,9 +252,11 @@ public static class HoverInput {
         while (h != IntPtr.Zero && !(Usable(h) && !IsIconic(h) && Title(h).Length > 0)) h = GetWindow(h, 2);
       }
       trace += " picked=[" + (h == IntPtr.Zero ? "none" : Title(h)) + "]";
-      if (h != IntPtr.Zero) trace += " activated=" + Activate(h);
+      bool done = h != IntPtr.Zero && Activate(h);
+      if (h != IntPtr.Zero) trace += " activated=" + done;
       fg = GetForegroundWindow();
       trace += " now=[" + Title(fg) + "]";
+      Focus = h == IntPtr.Zero ? "no-app" : done ? "handed-back" : "refused";
       if (fg == IntPtr.Zero || Owner(fg) == hoverPid) throw new Exception("No app has keyboard focus, so nothing was typed. Click inside the target app or field first, then try again.");
     }
     string title = Title(fg);
@@ -286,7 +293,7 @@ public static class HoverInput {
   static IntPtr MoveTo(int x, int y, uint hoverPid) {
     hover = hoverPid;
     SetCursorPos(x, y);
-    Thread.Sleep(40);
+    Thread.Sleep(20);
     POINT p;
     if (!GetCursorPos(out p) || Math.Abs(p.x - x) > 2 || Math.Abs(p.y - y) > 2) {
       SetCursorPos(x, y); Thread.Sleep(40);
@@ -307,7 +314,8 @@ public static class HoverInput {
       Mouse(right ? 0x0008u : 0x0002u, 0);
       Thread.Sleep(30);
       Mouse(right ? 0x0010u : 0x0004u, 0);
-      Thread.Sleep(70);
+      // The gap between the two presses of a double-click; after the last one, a moment for the app to react.
+      Thread.Sleep(i + 1 < count ? 70 : 30);
     }
     // The click normally makes that window the active one; remember it for the typing that follows.
     if (Usable(root)) last = root;
@@ -414,6 +422,19 @@ export function winBody(a: InputAction): string {
     case 'openApp':
       return `Start-Process -FilePath ${psQuote(a.name)}\n`;
   }
+}
+
+let focusListener: ((result: string) => void) | null = null;
+
+/** Windows: called after each keyboard hand-back with how it went (kept, handed-back, refused, no-app). */
+export function onFocusResult(listener: ((result: string) => void) | null): void {
+  focusListener = listener;
+}
+
+async function reportFocus(): Promise<void> {
+  if (!focusListener) return;
+  const result = await windowsHost.run('$HoverNote = [HoverInput]::Focus\n').catch(() => '');
+  if (/^[a-z-]{1,20}$/.test(result)) focusListener(result);
 }
 
 /** Hands the keyboard back to the app the user was in. */
@@ -685,6 +706,8 @@ export async function releaseKeyboard(platform: NodeJS.Platform = process.platfo
     return true;
   } catch {
     return false;
+  } finally {
+    await reportFocus();
   }
 }
 
@@ -757,15 +780,20 @@ export function shutDown(): void {
  */
 export async function perform(action: InputAction, platform: NodeJS.Platform = process.platform): Promise<string | void> {
   if (platform === 'win32' && !windowsHost.broken) {
+    const keyboard = action.type === 'type' || action.type === 'keys';
     try {
       const title = await windowsHost.run(winBody(action));
+      if (keyboard) await reportFocus();
       if (process.env.HOVER_E2E && (action.type === 'type' || action.type === 'keys')) {
         console.error(`[input] ${await windowsHost.run('$HoverNote = [HoverInput]::Trace()\n').catch(() => 'no trace')}`);
       }
       return title || undefined;
     } catch (err) {
       // A failure of the action itself is reported; a failure of the helper falls through to the slow path.
-      if (!windowsHost.broken) throw err;
+      if (!windowsHost.broken) {
+        if (keyboard) await reportFocus();
+        throw err;
+      }
     }
   }
   if (process.env.HOVER_E2E && platform === 'win32') console.error('[input] helper unavailable, one process per action');

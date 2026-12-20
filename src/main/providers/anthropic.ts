@@ -33,6 +33,8 @@ function friendly(err: unknown): Error {
 class AnthropicSession implements ChatSession {
   readonly provider = 'anthropic' as const;
   private messages: Beta.BetaMessageParam[] = [];
+  /** Cleared when the model rejects an effort setting (older models), so it is not sent again. */
+  private effortControl = true;
 
   constructor(private client: Anthropic, public model: string, private maxTokens: () => number, seed: SeedMessage[]) {
     for (const m of seed) this.messages.push({ role: m.role, content: m.text });
@@ -95,6 +97,9 @@ class AnthropicSession implements ChatSession {
     let message: Beta.BetaMessage;
     let reported = false;
     for (let attempt = 0; ; attempt++) {
+      // Quick replies: current Claude models think before every step, at high effort by default on most.
+      // Low effort means less thinking and fewer words per step, which is most of the wait in a click-type-check loop.
+      const lowEffort = opts.fast && this.effortControl;
       const stream = this.client.beta.messages.stream(
         {
           model: this.model,
@@ -102,6 +107,7 @@ class AnthropicSession implements ChatSession {
           system: opts.system,
           messages: this.messages,
           cache_control: { type: 'ephemeral' },
+          ...(lowEffort ? { output_config: { effort: 'low' as const } } : {}),
           ...(tools.length ? { tools } : {}),
           ...(useFallback ? { betas: [FALLBACK_BETA], fallbacks: 'default' as const } : {}),
         },
@@ -117,6 +123,11 @@ class AnthropicSession implements ChatSession {
         message = await stream.finalMessage();
         break;
       } catch (err) {
+        // A model that does not take an effort setting says so: ask again without it, once.
+        if (lowEffort && !reported && !opts.signal.aborted && err instanceof Anthropic.BadRequestError && /effort|output_config/i.test(err.message)) {
+          this.effortControl = false;
+          continue;
+        }
         // A dropped connection or an unparseable streamed tool input is not an
         // APIError; re-issue the turn a couple of times. API errors are final.
         // Nor once a tool call has been passed on: it may already have run, and a second reply would repeat it.

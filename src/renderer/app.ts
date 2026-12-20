@@ -971,9 +971,9 @@ function renderSettings(): HTMLElement {
           box.checked = s.diagnostics;
           return box;
         })(),
-        h('span', {}, h('strong', {}, 'Keep a diagnostics log'), h('small', {}, 'For bug reports. Records versions, which actions ran, whether they worked and error messages, which can name the app an action was aimed at. Never your messages, replies, typed text or screenshots. The file stays on this computer; Hover does not send it anywhere.')),
+        h('span', {}, h('strong', {}, 'Keep a diagnostics log'), h('small', {}, 'For bug reports. Records versions, which actions ran, whether they worked, error messages (which can name the app an action was aimed at) and how long each step took. Never your messages, replies, typed text or screenshots. The file stays on this computer; Hover does not send it anywhere.')),
       ),
-      h('div', { class: 'row' }, h('button', { class: 'btn', id: 'show-log', onClick: () => api.showLog() }, 'Show log file'), h('button', { class: 'btn', id: 'show-guide', onClick: () => ((view = 'chat'), void setSetting({ showGuide: true })) }, 'Show getting-started steps')),
+      h('div', { class: 'row' }, h('button', { class: 'btn', id: 'save-log', title: 'Saves a copy in your Downloads folder, to attach to a bug report', onClick: () => void api.saveLog() }, 'Save log to Downloads'), h('button', { class: 'btn', id: 'show-log', onClick: () => api.showLog() }, 'Show log file'), h('button', { class: 'btn', id: 'show-guide', onClick: () => ((view = 'chat'), void setSetting({ showGuide: true })) }, 'Show getting-started steps')),
     ),
     h('div', { class: 'sheet-foot' }, h('span', {}, `Hover ${state.version}`, state.update ? h('a', { href: state.update.url, id: 'update-link' }, ` · ${state.update.version} is available`) : null), h('button', { class: 'btn danger', onClick: () => api.quit() }, 'Quit Hover')),
   );

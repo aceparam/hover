@@ -124,6 +124,32 @@ describe('Anthropic', () => {
     expect(server.requests.length - before).toBe(3);
   });
 
+  it('asks for low effort with quick replies on, and stops asking a model that rejects it', async () => {
+    server = await mockServer((_req, n) =>
+      n === 2 ? { status: 400, json: { type: 'error', error: { type: 'invalid_request_error', message: 'output_config.effort: This model does not support the effort parameter.' } } } : { sse: message([{ type: 'text', text: 'ok' }], 'end_turn') },
+    );
+    const step = (session: ChatSession, fast: boolean) => session.step({ system: 'SYS', tools, fast, signal: new AbortController().signal, onText: () => undefined });
+    const quick = new AnthropicProvider('k', server.url).createSession('claude-opus-5-5', []);
+    quick.addUser('hi');
+    await step(quick, true);
+    expect(server.requests[0]!.body.output_config).toEqual({ effort: 'low' });
+
+    const old = new AnthropicProvider('k', server.url).createSession('claude-haiku-4-5', []);
+    old.addUser('hi');
+    await step(old, true);
+    expect(server.requests[1]!.body.output_config).toEqual({ effort: 'low' });
+    expect(server.requests[2]!.body.output_config).toBeUndefined();
+    old.addUser('again');
+    await step(old, true);
+    expect(server.requests[3]!.body.output_config).toBeUndefined();
+
+    // Quick replies off: the model's own default.
+    const careful = new AnthropicProvider('k', server.url).createSession('claude-opus-5-5', []);
+    careful.addUser('hi');
+    await step(careful, false);
+    expect(server.requests[4]!.body.output_config).toBeUndefined();
+  });
+
   it('turns a bad key into a helpful message', async () => {
     server = await mockServer(() => ({ status: 401, json: { type: 'error', error: { type: 'authentication_error', message: 'invalid x-api-key' } } }));
     await expect(new AnthropicProvider('bad', server.url).listModels()).rejects.toThrow(/rejected the API key/);

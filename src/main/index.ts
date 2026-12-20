@@ -1,7 +1,7 @@
 import path from 'node:path';
 import { app, BrowserWindow, globalShortcut, ipcMain, Menu, nativeImage, net, safeStorage, screen, shell, systemPreferences, Tray } from 'electron';
 import { PROVIDERS, type ApprovalDecision, type AppState, type ChatEvent, type PermissionStatus, type ProviderId, type Settings } from '../shared/types';
-import { inputControlStatus, listElements, perform, releaseKeyboard, shutDown, warmUp, type InputAction } from './actions/drivers';
+import { inputControlStatus, listElements, onFocusResult, perform, releaseKeyboard, shutDown, warmUp, type InputAction } from './actions/drivers';
 import { Agent, type ScreenTarget } from './agent';
 import { OAuthError, OpenAIOAuth, signedOut } from './auth/openai-oauth';
 import { barBounds, BAR_MIN_HEIGHT } from './bar';
@@ -480,6 +480,12 @@ function registerIpc(): void {
   });
 
   handle('showLog', () => shell.showItemInFolder(diagnostics.touch()));
+  // A copy in Downloads, named with the time, ready to attach to a bug report.
+  handle('saveLog', () => {
+    const saved = diagnostics.saveCopy(app.getPath('downloads'));
+    if (saved) shell.showItemInFolder(saved);
+    return saved !== null;
+  });
 
   handle('openExternal', (url: unknown) => {
     if (typeof url === 'string' && isHttpUrl(url)) void shell.openExternal(url);
@@ -512,6 +518,11 @@ if (!app.requestSingleInstanceLock()) {
       decrypt: async (data) => (await safeStorage.decryptStringAsync(data)).result,
     });
     diagnostics = new Diagnostics(path.join(app.getPath('userData'), 'logs'), () => store.getSettings().diagnostics);
+    // How each keyboard hand-back went on Windows: kept, handed-back, refused or no-app. Never a window title.
+    onFocusResult((result) => {
+      diagnostics.log('focus', { result });
+      if (process.env.HOVER_E2E) console.error(`[focus] ${result}`);
+    });
     logStart();
     oauth = new OpenAIOAuth({ openUrl: (url) => shell.openExternal(url) });
     registry = new ProviderRegistry(store, oauth);
@@ -537,8 +548,8 @@ if (!app.requestSingleInstanceLock()) {
       releaseFocus,
       elements: screenTargets,
       cursor: () => screen.getCursorScreenPoint(),
-      timing: (what, ms) => {
-        diagnostics.log('timing', { what, ms });
+      timing: (what, ms, tool) => {
+        diagnostics.log('timing', { what, ms, tool });
         if (process.env.HOVER_E2E) console.error(`[timing] ${what} ${ms}`);
       },
       platform: process.platform,

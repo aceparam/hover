@@ -45,11 +45,19 @@ export interface AgentDeps {
   platform: NodeJS.Platform;
   delay?(ms: number): Promise<void>;
   /** How long something took, for the opt-in diagnostics log. Never any content. */
-  timing?(what: 'model' | 'look' | 'action' | 'settle' | SettleEnd, ms: number): void;
+  timing?(what: TimingKind, ms: number, tool?: string): void;
 }
 
 /** How the wait after an action ended: the screen changed and held still, never changed, or never stopped moving. */
 export type SettleEnd = 'settle-still' | 'settle-unchanged' | 'settle-moving';
+
+/**
+ * What a duration in the diagnostics log measures. model: one model reply; look: a screenshot with the
+ * controls list; elements: reading the front window's controls alone; action: one mouse or keyboard
+ * action; settle: waiting for the screen after actions; approval: the user deciding on an approval card;
+ * release: handing the keyboard back to the user's app; step: one model reply and all its actions.
+ */
+export type TimingKind = 'model' | 'look' | 'elements' | 'action' | 'settle' | SettleEnd | 'approval' | 'release' | 'step';
 
 /** A screenshot as the agent receives it. */
 export interface Shot {
@@ -438,6 +446,7 @@ export class Agent {
       this.push({ kind: 'user', id: crypto.randomUUID(), text: trimmed, screenshot: turn.screenshot });
 
       for (let step = 0; step < MAX_STEPS; step++) {
+        const stepBegan = Date.now();
         let assistant: Extract<TranscriptItem, { kind: 'assistant' }> | null = null;
         const onText = (delta: string): void => {
           if (!assistant) {
@@ -508,6 +517,7 @@ export class Agent {
         for (const call of result.toolCalls) if (!started.has(call.id)) start(call);
         await chain;
         await this.finishBatch(batch, turn.screenOn, abort.signal);
+        this.deps.timing?.('step', Date.now() - stepBegan);
         const byId = new Map(batch.results.map((r) => [r.id, r]));
         const results = result.toolCalls.map((c) => byId.get(c.id) ?? { id: c.id, name: c.name, text: 'Not run.', isError: true });
         if (turn.main && !abort.signal.aborted) {
@@ -746,7 +756,9 @@ export class Agent {
 
       if (needsApproval) {
         this.deps.emit({ type: 'approval-request', id: itemId, summary });
+        const asked = Date.now();
         const decision = await new Promise<ApprovalDecision>((resolve) => this.approvals.set(itemId, resolve));
+        this.deps.timing?.('approval', Date.now() - asked, tool.name);
         if (decision === 'deny' || signal.aborted) {
           this.setTool(itemId, 'denied');
           fail(signal.aborted ? CANCELLED : DECLINED);
@@ -806,13 +818,15 @@ export class Agent {
           );
         } else {
           if (tool.name !== 'wait' && !batch.focusReleased) {
+            const handing = Date.now();
             await this.deps.releaseFocus();
+            this.deps.timing?.('release', Date.now() - handing);
             batch.focusReleased = true;
           }
           // Where the input went, when the system can tell us. A window title is outside text: kept short and labelled.
           const began = Date.now();
           const target = ((await this.runAction(tool.name, input)) || '').replace(/\s+/g, ' ').trim().slice(0, 80);
-          this.deps.timing?.('action', Date.now() - began);
+          this.deps.timing?.('action', Date.now() - began, tool.name);
           batch.acted = batch.acted || tool.name !== 'wait';
           if (tool.name !== 'wait') this.listFresh = false;
           batch.screenshotInBatch = false;
@@ -902,10 +916,22 @@ export class Agent {
     const began = Date.now();
     const [shot, elements] = await Promise.all([
       this.deps.capture(display, mark, this.imageLimit, region),
-      this.useElements ? this.deps.elements!().catch(() => null) : null,
+      this.useElements ? this.readElements() : null,
     ]);
     this.deps.timing?.('look', Date.now() - began);
     return { ...shot, elements };
+  }
+
+  /** Reads the front window's controls (Windows), timed for the diagnostics log. Null when they cannot be read. */
+  private async readElements(): Promise<ScreenTarget[] | null> {
+    const began = Date.now();
+    try {
+      return await this.deps.elements!();
+    } catch {
+      return null;
+    } finally {
+      this.deps.timing?.('elements', Date.now() - began);
+    }
   }
 
   /** A cheap look at a display; where the platform has none, a full capture stands in for it. */
@@ -918,7 +944,7 @@ export class Agent {
   /** The screenshot of a glance, with the front window's controls read at the same moment. */
   private async lookAt(g: GlanceResult, mark: { x: number; y: number } | undefined) {
     const began = Date.now();
-    const [shot, elements] = await Promise.all([g.shot(mark), this.useElements ? this.deps.elements!().catch(() => null) : null]);
+    const [shot, elements] = await Promise.all([g.shot(mark), this.useElements ? this.readElements() : null]);
     this.deps.timing?.('look', Date.now() - began);
     return { ...shot, elements };
   }
@@ -1088,7 +1114,7 @@ export class Agent {
     const was = { x: target.x, y: target.y };
     if (this.listFresh || !this.useElements) return was;
     await this.delay(150);
-    const now = await this.deps.elements!().catch(() => null);
+    const now = await this.readElements();
     if (!now) return was;
     const same = now.filter((el) => el.kind === target.kind && el.name === target.name);
     const here = same.find((el) => Math.abs(el.x - was.x) <= 2 && Math.abs(el.y - was.y) <= 2);

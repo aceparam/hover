@@ -64,6 +64,8 @@ const app = await electron.launch({
 let failed = false;
 // How long each part of a step took (model, action, settling after it, screenshot), summed up at the end.
 const timings = {};
+// How each keyboard hand-back went (Windows): kept, handed-back, refused or no-app.
+const focusResults = {};
 try {
   const page = await app.firstWindow();
 page.on('console', (m) => m.type() === 'error' && console.error('[app]', m.text().slice(0, 300)));
@@ -77,6 +79,13 @@ app.process().stderr?.on('data', (d) =>
     .map((l) => /^\[timing\] ([\w-]+) (\d+)/.exec(l.trim()))
     .filter(Boolean)
     .forEach(([, what, ms]) => (timings[what] ??= []).push(Number(ms))),
+);
+app.process().stderr?.on('data', (d) =>
+  String(d)
+    .split('\n')
+    .map((l) => /^\[focus\] ([a-z-]+)/.exec(l.trim()))
+    .filter(Boolean)
+    .forEach(([, result]) => (focusResults[result] = (focusResults[result] ?? 0) + 1)),
 );
 page.on('pageerror', (e) => console.error('[app]', e.message));
   page.on('pageerror', (e) => {
@@ -524,6 +533,7 @@ $p = 0; [void][W.F]::GetWindowThreadProcessId([W.F]::GetForegroundWindow(), [ref
   console.error(err);
 } finally {
   const median = (list) => [...list].sort((a, b) => a - b)[Math.floor(list.length / 2)];
+  if (Object.keys(focusResults).length) console.log(`keyboard hand-backs: ${JSON.stringify(focusResults)}`);
   for (const [what, list] of Object.entries(timings)) {
     console.log(`timing ${what}: ${list.length} times, median ${median(list)} ms, total ${list.reduce((a, b) => a + b, 0)} ms (${list.join(', ')})`);
   }
