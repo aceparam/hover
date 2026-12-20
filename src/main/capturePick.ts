@@ -13,6 +13,9 @@ export class CapturePicker {
   private samples: Record<CaptureMethod, number> = { quick: 0, electron: 0 };
   private sinceRetry = 0;
   private quickBroken = false;
+  /** Copies that failed in a row, and how many screenshots to take Electron's way before trying the copy again. */
+  private quickFailures = 0;
+  private quickPause = 0;
 
   /**
    * @param slowMs an Electron screenshot slower than this is worth trying the copy for
@@ -27,6 +30,10 @@ export class CapturePicker {
     const e = this.avg.electron;
     const q = this.avg.quick;
     if (this.quickBroken || e === undefined) return 'electron';
+    if (this.quickPause > 0) {
+      this.quickPause--;
+      return 'electron';
+    }
     // The first copy starts the helper's capture code and is slow, so it gets a second try before it is judged.
     if (this.samples.quick === 1) return 'quick';
     if (q === undefined) return e > this.slowMs ? 'quick' : 'electron';
@@ -41,15 +48,22 @@ export class CapturePicker {
   }
 
   record(method: CaptureMethod, ms: number): void {
+    if (method === 'quick') this.quickFailures = 0;
     const n = this.samples[method]++;
     const prev = this.avg[method];
     // The copy's first, warm-up time is replaced by its second rather than averaged in.
     this.avg[method] = prev === undefined || (method === 'quick' && n === 1) ? ms : 0.7 * prev + 0.3 * ms;
   }
 
-  /** The copy could not be made on this computer: use Electron's from now on. */
+  /**
+   * The copy could not be made. Often that passes (the helper was busy, or is
+   * starting again), so it is tried again after a couple of screenshots; only
+   * when it keeps failing is Electron's way used from then on.
+   */
   fail(method: CaptureMethod): void {
-    if (method === 'quick') this.quickBroken = true;
+    if (method !== 'quick') return;
+    if (++this.quickFailures >= 3) this.quickBroken = true;
+    else this.quickPause = 2;
   }
 
   averages(): Record<CaptureMethod, number | undefined> {

@@ -44,11 +44,24 @@ describe('CapturePicker', () => {
     expect(picks.filter((m) => m === 'electron')).toHaveLength(2);
   });
 
-  it('stays with Electron once the copy cannot be made', () => {
+  it('tries the copy again after a failure, and gives it up only when it keeps failing', () => {
     const p = new CapturePicker();
     p.record('electron', 3000);
     expect(p.pick()).toBe('quick');
     p.fail('quick');
-    expect(p.pick()).toBe('electron');
+    // A couple of screenshots Electron's way, then the copy again.
+    expect([p.pick(), p.pick(), p.pick()]).toEqual(['electron', 'electron', 'quick']);
+    p.record('quick', 1200);
+    p.record('quick', 150);
+    expect(p.pick()).toBe('quick');
+    // Three failures in a row: Electron's way from then on.
+    p.fail('quick');
+    p.pick();
+    p.pick();
+    p.fail('quick');
+    p.pick();
+    p.pick();
+    p.fail('quick');
+    for (let i = 0; i < 10; i++) expect(p.pick()).toBe('electron');
   });
 });

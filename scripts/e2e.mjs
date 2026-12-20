@@ -379,6 +379,48 @@ $p = 0; [void][W.F]::GetWindowThreadProcessId([W.F]::GetForegroundWindow(), [ref
       console.log(`after the actions: front app is ${JSON.stringify(front)}, Hover reports focused=${after.focused}`);
       assert.match(String(front), /notepad/i, 'the keyboard stayed in Notepad');
       step(`typing lands in real Notepad, not in Hover or another on-top window (Hover had the keyboard: ${focused})`);
+
+      // Long text takes longer to type than the helper's usual answer time (15 s). It must still finish,
+      // and the helper must stay in step with Hover afterwards (a late answer once shifted every later one).
+      const long = `${'Long text check, '.repeat(75)}done.`;
+      const longBegan = Date.now();
+      // A new chat, so the reply waited for below is this request's and not the one before.
+      await page.click('[aria-label="New chat"]');
+      await send(`just type ${long}`);
+      await page.locator('.tool.pending').waitFor();
+      await page.click('.approve .btn:has-text("Allow")');
+      await lastAssistant()
+        .filter({ hasText: /Keystrokes were sent to the window titled ".*"\.|Failed:/ })
+        .waitFor({ timeout: 120_000 });
+      const longReply = await lastAssistant().innerText();
+      assert.match(longReply, /Keystrokes were sent to the window titled ".*Notepad/, `long typing should finish, got: ${longReply}`);
+      let longContent = '';
+      for (let i = 0; i < 10 && !longContent.includes(long); i++) longContent = await readNotepad();
+      assert.ok(longContent.includes(long), `Notepad should contain all ${long.length} typed characters, it has ${longContent.length}: ${JSON.stringify(longContent.slice(-80))}`);
+      step(`long typing (${long.length} characters) finishes and lands in Notepad in ${Math.round((Date.now() - longBegan) / 1000)} s`);
+
+      // A job that runs past its time: the helper is started afresh, and the next action works and lands where it should.
+      await app.evaluate(() => void (process.env.HOVER_E2E_TYPE_TIMEOUT_MS = '1500'));
+      await page.click('[aria-label="New chat"]');
+      await send(`just type ${'Cut short, '.repeat(60)}`);
+      await page.locator('.tool.pending').waitFor();
+      await page.click('.approve .btn:has-text("Allow")');
+      await lastAssistant().filter({ hasText: /Keystrokes were sent to the window titled ".*"\.|Failed:/ }).waitFor({ timeout: 60_000 });
+      const cut = await lastAssistant().innerText();
+      assert.match(cut, /did not answer/, `typing past its time limit should be reported, got: ${cut}`);
+      await app.evaluate(() => void delete process.env.HOVER_E2E_TYPE_TIMEOUT_MS);
+      await page.click('[aria-label="New chat"]');
+      const afterText = 'Typed after the helper restarted.';
+      await send(`just type ${afterText}`);
+      await page.locator('.tool.pending').waitFor();
+      await page.click('.approve .btn:has-text("Allow")');
+      await lastAssistant().filter({ hasText: /Keystrokes were sent to the window titled ".*"\.|Failed:/ }).waitFor({ timeout: 120_000 });
+      const again = await lastAssistant().innerText();
+      assert.match(again, /Keystrokes were sent to the window titled ".*Notepad/, `typing after the restart should reach Notepad, got: ${again}`);
+      let afterContent = '';
+      for (let i = 0; i < 10 && !afterContent.includes(afterText); i++) afterContent = await readNotepad();
+      assert.ok(afterContent.includes(afterText), 'the text typed after the restart is in Notepad');
+      step('after a job runs past its time, the helper starts afresh and the next typing lands in Notepad');
     } finally {
       notepad.kill();
       notepad2.kill();
