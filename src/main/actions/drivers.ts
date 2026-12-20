@@ -419,8 +419,21 @@ export function winBody(a: InputAction): string {
       const mods = a.combo.modifiers.map((m) => WIN_MODIFIER_VK[m]);
       return `$HoverNote = [HoverInput]::Target(${pid})\n[HoverInput]::Chord([int[]]@(${mods.join(',')}), ${key})\n`;
     }
-    case 'openApp':
-      return `Start-Process -FilePath ${psQuote(a.name)}\n`;
+    case 'openApp': {
+      // A program on the path ("notepad") starts directly. Most installed apps ("Google Chrome",
+      // "Calculator") are only known to the Start menu: find the closest name there and start it
+      // through its app ID, as the Start menu does. The name is passed as data, never as code.
+      const name = psQuote(a.name);
+      return `$HoverApp = ${name}
+try { Start-Process -FilePath $HoverApp } catch {
+  $HoverLike = '*' + [Management.Automation.WildcardPattern]::Escape($HoverApp) + '*'
+  $HoverFound = @(Get-StartApps | Where-Object { $_.Name -like $HoverLike } | Sort-Object @{ Expression = { $_.Name -ne $HoverApp } }, @{ Expression = { $_.Name.Length } }) | Select-Object -First 1
+  if ($null -eq $HoverFound) { throw ('No app named "' + $HoverApp + '" was found on this PC or in the Start menu.') }
+  Start-Process -FilePath ('shell:AppsFolder\\' + $HoverFound.AppID)
+  $HoverNote = $HoverFound.Name
+}
+`;
+    }
   }
 }
 
@@ -587,7 +600,50 @@ $HoverSeeOk = $true
 // milliseconds. Actions are sent to it base64-encoded, one per line.
 // The bindings are too long for a command line, so the process starts with only
 // this loop and receives them as its first two jobs.
-const PS_SETUP = [`${PS_PRELUDE}[HoverInput]::Track(${process.pid})\n`, PS_SEE];
+// Screenshots straight from the screen through GDI. Electron's own capture (desktopCapturer) takes
+// about three seconds per picture on some PCs; this takes a few dozen milliseconds. A window that
+// asks to be left out of captures, as Hover's does, is left out here too. Compiled on its own, so
+// that if it cannot be built, Hover falls back to Electron's capture.
+const PS_SHOT = `$HoverShotOk = $false
+try {
+Add-Type -ReferencedAssemblies System.Drawing -TypeDefinition @"
+using System; using System.IO; using System.Drawing; using System.Drawing.Drawing2D; using System.Drawing.Imaging;
+public static class HoverShot {
+  static ImageCodecInfo jpeg;
+  // Part of the desktop in physical pixels, scaled to the size asked for, as a JPEG in base64.
+  public static string Capture(int x, int y, int w, int h, int outW, int outH) {
+    if (jpeg == null) foreach (var c in ImageCodecInfo.GetImageEncoders()) if (c.MimeType == "image/jpeg") jpeg = c;
+    using (var full = new Bitmap(w, h, PixelFormat.Format24bppRgb)) {
+      using (var g = Graphics.FromImage(full)) g.CopyFromScreen(x, y, 0, 0, new Size(w, h), CopyPixelOperation.SourceCopy);
+      Bitmap shown = full;
+      if (outW != w || outH != h) {
+        shown = new Bitmap(outW, outH, PixelFormat.Format24bppRgb);
+        using (var g = Graphics.FromImage(shown)) {
+          g.InterpolationMode = InterpolationMode.HighQualityBicubic;
+          g.PixelOffsetMode = PixelOffsetMode.HighQuality;
+          g.CompositingQuality = CompositingQuality.HighSpeed;
+          using (var wrap = new ImageAttributes()) {
+            wrap.SetWrapMode(WrapMode.TileFlipXY);
+            g.DrawImage(full, new Rectangle(0, 0, outW, outH), 0, 0, w, h, GraphicsUnit.Pixel, wrap);
+          }
+        }
+      }
+      try {
+        var p = new EncoderParameters(1);
+        p.Param[0] = new EncoderParameter(System.Drawing.Imaging.Encoder.Quality, 92L);
+        using (var ms = new MemoryStream()) { shown.Save(ms, jpeg, p); return Convert.ToBase64String(ms.ToArray()); }
+      } finally {
+        if (shown != full) shown.Dispose();
+      }
+    }
+  }
+}
+"@
+$HoverShotOk = $true
+} catch { }
+`;
+
+const PS_SETUP = [`${PS_PRELUDE}[HoverInput]::Track(${process.pid})\n`, PS_SEE, PS_SHOT];
 const PS_HOST = `${PS_STRICT}[Console]::Out.WriteLine('READY')
 while ($true) {
   $line = [Console]::In.ReadLine()
@@ -763,6 +819,23 @@ export async function listElements(platform: NodeJS.Platform = process.platform)
     const pid = process.pid;
     const answer = await windowsHost.run(`$HoverNote = if ($HoverSeeOk) { [HoverSee]::List([HoverInput]::Front(${pid}), ${pid}, 90, 700) } else { '?' }\n`);
     return answer === '?' ? null : parseElements(answer);
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Windows: a picture of part of the desktop (physical pixels), scaled to the size given, as JPEG.
+ * Null elsewhere, or when the helper cannot take it; the caller then uses Electron's capture.
+ */
+export async function captureRect(rect: { x: number; y: number; width: number; height: number }, out: { width: number; height: number }, platform: NodeJS.Platform = process.platform): Promise<Buffer | null> {
+  if (platform !== 'win32' || windowsHost.broken) return null;
+  const n = [rect.x, rect.y, rect.width, rect.height, out.width, out.height].map(Math.round);
+  if (n.some((v) => !Number.isFinite(v)) || n[2]! < 1 || n[3]! < 1 || n[4]! < 1 || n[5]! < 1) return null;
+  try {
+    const b64 = await windowsHost.run(`$HoverNote = if ($HoverShotOk) { [HoverShot]::Capture(${n.join(', ')}) } else { '' }\n`);
+    if (!b64 || !/^[A-Za-z0-9+/=]+$/.test(b64)) return null;
+    return Buffer.from(b64, 'base64');
   } catch {
     return null;
   }

@@ -500,6 +500,18 @@ describe('system prompt', () => {
     expect(h.events.some((e) => e.type === 'item' && e.item.kind === 'error' && /pointer was moved/.test(e.item.text))).toBe(true);
     expect(h.agent.busy).toBe(false);
 
+    // A new request is not a takeover: the user moved the pointer to write it.
+    let at = { x: 0, y: 0 };
+    const again = harness({ screenAccess: true, actionsEnabled: true }, [call({ name: 'click', input: { x: 100, y: 100 } }), end('one'), call({ name: 'click', input: { x: 100, y: 100 } }), end('two')], 1, undefined, undefined, () => at);
+    const stop3 = again.approve('chat');
+    again.afterPerform = () => void (at = { x: 201, y: 201 });
+    await again.agent.send('first');
+    at = { x: 1500, y: 900 };
+    await again.agent.send('second');
+    stop3();
+    expect(again.performed).toHaveLength(2);
+    expect(again.events.some((e) => e.type === 'item' && e.item.kind === 'error' && /pointer was moved/.test(e.item.text))).toBe(false);
+
     const nine = Array.from({ length: 9 }, () => ({ name: 'press_keys', input: { keys: 'tab' } }));
     const many = harness({ actionsEnabled: true }, [call(...nine), end('ok')]);
     const stop2 = many.approve('chat');

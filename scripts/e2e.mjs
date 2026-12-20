@@ -70,6 +70,9 @@ try {
   const page = await app.firstWindow();
 page.on('console', (m) => m.type() === 'error' && console.error('[app]', m.text().slice(0, 300)));
 app.process().stderr?.on('data', (d) => String(d).split('\n').filter((l) => l.startsWith('[input]')).forEach((l) => console.error(l.trim())));
+// Windows: the quick screenshot compared with Electron's, which leaves Hover's window out.
+const shotChecks = [];
+app.process().stderr?.on('data', (d) => String(d).split('\n').filter((l) => l.startsWith('[shotcheck]')).forEach((l) => (shotChecks.push(l.trim()), console.log(l.trim()))));
 const drafts = [];
 app.process().stderr?.on('data', (d) => String(d).split('\n').filter((l) => l.startsWith('[draft]')).forEach((l) => (drafts.push(l.slice(8).trim()), (draftAt = Date.now()))));
 let draftAt = 0;
@@ -528,6 +531,15 @@ $p = 0; [void][W.F]::GetWindowThreadProcessId([W.F]::GetForegroundWindow(), [ref
   await page.waitForTimeout(500);
   assert.equal(liveSeen.audio, audioAfterStop, 'nothing is streamed after live is turned off');
   step('live mode streams microphone and screen, shows the reply, runs a tool and stops cleanly');
+
+  if (process.platform === 'win32' && !process.env.HOVER_E2E_ELECTRON_CAPTURE) {
+    await waitFor(() => shotChecks.length > 0, 'the screenshot comparison');
+    const m = /quick=(\d+) electron=(\d+) diff=([\d.]+)/.exec(shotChecks[0]);
+    assert.ok(m, `the screenshot comparison ran: ${shotChecks[0]}`);
+    // Mean difference in grey levels (0-255) over the area of Hover's window: near zero when it is left out.
+    assert.ok(Number(m[3]) < 12, `the quick screenshot must leave Hover's window out like Electron's does (${shotChecks[0]})`);
+    step(`quick screenshots leave Hover's window out and take ${m[1]} ms (Electron: ${m[2]} ms)`);
+  }
 } catch (err) {
   failed = true;
   console.error(err);

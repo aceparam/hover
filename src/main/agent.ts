@@ -353,6 +353,8 @@ export class Agent {
 
   /** Runs tool calls with the same checks and approvals as a normal turn, without the follow-up screenshot. */
   async runLiveTools(calls: ToolCall[], offered: ToolDef[], signal: AbortSignal): Promise<ToolResult[]> {
+    // Between spoken requests the user is free to use the pointer; only moving it during a run of actions stops them.
+    this.expectedCursor = undefined;
     try {
       return await this.runTools(calls, offered, false, signal);
     } finally {
@@ -598,6 +600,9 @@ export class Agent {
     this.grid = settings.model.provider === 'google' ? 1000 : 0;
     this.imageLimit = imageLimitFor(settings.model.provider, modelId);
     this.useElements = settings.screenAccess && settings.actionsEnabled && this.deps.platform === 'win32' && Boolean(this.deps.elements);
+    // The user has just used the pointer to write or send this request: where it is now says nothing.
+    // Without this, the first action of every new request after a click was taken for the user taking over.
+    this.expectedCursor = undefined;
 
     let screenshot: ImageData | undefined;
     let displayNote = '';
@@ -971,16 +976,22 @@ export class Agent {
       return step;
     };
     waited += await pass(SETTLE_FIRST_MS);
+    let lookMs = Date.now();
     let current = await this.glance(display);
+    lookMs = Date.now() - lookMs;
     let changed = sameLook(before, current.look) === false;
     let stillFor = 0;
     while (!signal.aborted) {
       if (changed && stillFor >= SETTLE_STILL_MS) break;
+      // Where one look takes longer than the whole old fixed wait, a second look to confirm stillness costs more than it saves.
+      if (changed && lookMs > SETTLE_MS) break;
       if (!changed && waited >= limit) break;
       if (waited >= SETTLE_MAX_MS) break;
       const step = await pass(SETTLE_POLL_MS);
       waited += step;
+      const lookBegan = Date.now();
       const next = await this.glance(display);
+      lookMs = Date.now() - lookBegan;
       if (!changed) {
         changed = sameLook(before, next.look) === false;
         stillFor = 0;

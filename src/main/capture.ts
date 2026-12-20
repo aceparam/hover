@@ -1,5 +1,5 @@
 import { type BrowserWindow, desktopCapturer, nativeImage, screen, systemPreferences } from 'electron';
-import { activeWindowRect } from './actions/drivers';
+import { activeWindowRect, captureRect } from './actions/drivers';
 import { capSize, chooseDisplay, drawRing, fitSize, greyCopy, type ImageLimit, LOOK_WIDTH, matchSource, orderDisplays, type Rect, type ScreenFrame, toImagePoint } from './actions/geometry';
 import { type ImageData, UserFacingError } from './providers/types';
 
@@ -83,6 +83,10 @@ async function grab(win: BrowserWindow | null, options: CaptureOptions): Promise
     size = { width: Math.round(size.width * k), height: Math.round(size.height * k) };
   }
 
+  // Windows: straight from the screen through the input helper, far quicker than desktopCapturer.
+  const quick = await windowsShot(display, size);
+  if (quick) return finishGrab(quick, display, region, options, index, ordered.length);
+
   const hideForCapture = !options.keepWindow && process.platform === 'linux' && win !== null && !win.isDestroyed() && win.isVisible();
   if (hideForCapture) {
     win.hide();
@@ -107,6 +111,10 @@ async function grab(win: BrowserWindow | null, options: CaptureOptions): Promise
   if (found < 0) throw new UserFacingError('Hover could not tell which display it captured. Try again with the pointer on the display you are working on.');
   const thumb = sources[found]!.thumbnail;
   if (thumb.isEmpty()) throw new UserFacingError(screenPermissionHelp());
+  return finishGrab(thumb, display, region, options, index, ordered.length);
+}
+
+function finishGrab(thumb: Electron.NativeImage, display: Electron.Display, region: Rect | null, options: CaptureOptions, index: number, count: number): Grab {
   let look: Uint8Array | undefined;
   if (options.look && !region) {
     try {
@@ -115,7 +123,24 @@ async function grab(win: BrowserWindow | null, options: CaptureOptions): Promise
       /* without it the change check is simply skipped */
     }
   }
-  return { thumb, bounds: display.bounds, region, limit: options.limit, display: { index: index + 1, count: ordered.length }, look };
+  return { thumb, bounds: display.bounds, region, limit: options.limit, display: { index: index + 1, count }, look };
+}
+
+/** Windows: the display as a picture of the given size, taken by the input helper. Null when it cannot. */
+async function windowsShot(display: Electron.Display, size: { width: number; height: number }): Promise<Electron.NativeImage | null> {
+  if (process.platform !== 'win32' || process.env.HOVER_E2E_ELECTRON_CAPTURE) return null;
+  let physical: Rect;
+  try {
+    physical = screen.dipToScreenRect(null, display.bounds);
+  } catch {
+    return null;
+  }
+  const jpeg = await captureRect(physical, size);
+  if (!jpeg) return null;
+  const image = nativeImage.createFromBuffer(jpeg);
+  const got = image.getSize();
+  // Anything other than exactly the size asked for means something went wrong: use Electron's capture.
+  return !image.isEmpty() && got.width === size.width && got.height === size.height ? image : null;
 }
 
 /** Crops, marks and encodes a grabbed display into the picture sent to the model. */
@@ -231,3 +256,44 @@ function screenPermissionHelp(): string {
   }
   return 'Hover could not capture the screen.';
 }
+
+/**
+ * End-to-end check (Windows): takes the display under Hover's window both ways, the quick way and
+ * through Electron, which leaves Hover out. If the quick picture showed Hover's window, the area it
+ * covers would differ. Returns how long each took and the mean grey difference over that area.
+ */
+export async function compareCaptures(win: BrowserWindow): Promise<{ quickMs: number; electronMs: number; diff: number } | null> {
+  const bounds = win.getBounds();
+  const display = screen.getDisplayMatching(bounds);
+  const ordered = orderDisplays(screen.getAllDisplays());
+  const index = ordered.findIndex((d) => d.id === display.id);
+  let began = Date.now();
+  const quick = await captureScreen(win, { display: index + 1, look: true });
+  const quickMs = Date.now() - began;
+  process.env.HOVER_E2E_ELECTRON_CAPTURE = '1';
+  began = Date.now();
+  let slow: Capture;
+  try {
+    slow = await captureScreen(win, { display: index + 1, look: true });
+  } finally {
+    delete process.env.HOVER_E2E_ELECTRON_CAPTURE;
+  }
+  const electronMs = Date.now() - began;
+  const a = quick.look;
+  const b = slow.look;
+  if (!a || !b || a.length !== b.length) return null;
+  const width = LOOK_WIDTH;
+  const height = a.length / width;
+  const fx = (v: number) => Math.round(((v - display.bounds.x) / display.bounds.width) * width);
+  const fy = (v: number) => Math.round(((v - display.bounds.y) / display.bounds.height) * height);
+  let total = 0;
+  let count = 0;
+  for (let y = Math.max(0, fy(bounds.y)); y < Math.min(height, fy(bounds.y + bounds.height)); y++) {
+    for (let x = Math.max(0, fx(bounds.x)); x < Math.min(width, fx(bounds.x + bounds.width)); x++) {
+      total += Math.abs(a[y * width + x]! - b[y * width + x]!);
+      count++;
+    }
+  }
+  return { quickMs, electronMs, diff: count ? total / count : 0 };
+}
+
