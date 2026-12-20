@@ -515,6 +515,18 @@ public static class HoverSee {
   [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr h, out uint pid);
   static int busy;
 
+  // Loads UI Automation and reads the top of the desktop once, so the first real read is not slowed by it.
+  public static void Warm() {
+    try {
+      var cache = new CacheRequest();
+      cache.Add(AutomationElement.NameProperty); cache.Add(AutomationElement.ControlTypeProperty); cache.Add(AutomationElement.BoundingRectangleProperty);
+      using (cache.Activate()) {
+        var first = AutomationElement.RootElement.FindFirst(TreeScope.Children, Condition.TrueCondition);
+        if (first != null) first.FindAll(TreeScope.Children, new PropertyCondition(AutomationElement.IsEnabledProperty, true));
+      }
+    } catch { }
+  }
+
   // A slow app must not hold up the screenshot: after the time limit, whatever was found so far is returned.
   public static string List(IntPtr front, uint hoverPid, int max, int timeoutMs) {
     if (front == IntPtr.Zero) return "";
@@ -694,11 +706,10 @@ const windowsHost = new WindowsHost();
 export function warmUp(platform: NodeJS.Platform = process.platform): void {
   if (platform !== 'win32' || windowsHost.broken) return;
   // The first read of a window's controls loads UI Automation, which takes one to two seconds.
-  // Doing one read now, and throwing it away, keeps that wait off the user's first request.
-  const pid = process.pid;
+  // Loading it now keeps that wait off the user's first request.
   void windowsHost
     .start()
-    .then(() => windowsHost.run(`if ($HoverSeeOk) { [void][HoverSee]::List([HoverInput]::Front(${pid}), ${pid}, 5, 1500) }\n`))
+    .then(() => windowsHost.run('if ($HoverSeeOk) { [HoverSee]::Warm() }\n'))
     .catch(() => undefined);
 }
 
