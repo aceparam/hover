@@ -860,6 +860,9 @@ export function shutDown(): void {
 
 /** How long the helper may take for an action: typing takes about 25 ms a character on a slow PC, so long text gets longer. */
 export function helperTimeout(action: InputAction): number {
+  // End-to-end test of a job that takes too long: a short limit for typing.
+  const forced = process.env.HOVER_E2E ? Number(process.env.HOVER_E2E_TYPE_TIMEOUT_MS) : 0;
+  if (action.type === 'type' && forced > 0) return forced;
   return action.type === 'type' ? 15_000 + 40 * [...action.text].length : 15_000;
 }
 
