@@ -57,6 +57,7 @@ const ICONS = {
   stop: '<rect x="7" y="7" width="10" height="10" rx="1.5" fill="currentColor"/>',
   expand: '<path d="M15 3h6v6M9 21H3v-6M21 3l-7 7M3 21l7-7"/>',
   collapse: '<path d="M4 14h6v6M20 10h-6V4M14 10l7-7M3 21l7-7"/>',
+  more: '<circle cx="5" cy="12" r="1.6" fill="currentColor"/><circle cx="12" cy="12" r="1.6" fill="currentColor"/><circle cx="19" cy="12" r="1.6" fill="currentColor"/>',
 };
 
 // ---------- state ----------
@@ -113,7 +114,8 @@ function render(): void {
   const focusInput = document.activeElement === inputEl;
   const bar = mode() === 'bar';
   root.className = bar ? 'bar' : '';
-  const parts = bar ? [renderComposer(true), renderBarCard()] : [renderHeader(), view === 'settings' ? renderSettings() : renderChat(), view === 'chat' ? renderComposer(false) : null, menuOpen ? renderMenu() : null];
+  if (!bar) barMoreOpen = false;
+  const parts = bar ? [renderComposer(true), renderBarMore(), renderBarCard()] : [renderHeader(), view === 'settings' ? renderSettings() : renderChat(), view === 'chat' ? renderComposer(false) : null, menuOpen ? renderMenu() : null];
   root.replaceChildren(...parts.filter((p): p is HTMLElement => p !== null));
   if (view === 'chat' && focusInput) inputEl?.focus();
   updateListenPill();
@@ -133,6 +135,27 @@ function syncLayout(): void {
 }
 // A reply grows as it streams in; the window follows.
 new ResizeObserver(() => state && syncLayout()).observe(root);
+
+/** Whether the bar's small menu (Live, New chat, Settings, full window) is open. */
+let barMoreOpen = false;
+
+/** The bar keeps only what is used all the time; the rest is one click away here. */
+function renderBarMore(): HTMLElement | null {
+  if (!barMoreOpen) return null;
+  const close = () => {
+    barMoreOpen = false;
+  };
+  const item = (id: string, ic: keyof typeof ICONS, label: string, onClick: () => void, pressed?: boolean) =>
+    h('button', { class: 'bar-more-item', id, ...(pressed === undefined ? {} : { 'aria-pressed': String(pressed) }), onClick: () => (close(), onClick()) }, icon(ic), label);
+  return h(
+    'div',
+    { class: 'bar-more', id: 'bar-more', role: 'menu' },
+    item('bar-live', 'live', liveActive() ? 'Stop Live' : 'Go Live', () => setLive(!liveActive()), liveActive()),
+    item('bar-new', 'plus', 'New chat', () => (api.newChat(), render())),
+    item('bar-settings', 'gear', 'Settings', openSettings),
+    item('bar-expand', 'expand', 'Full window', () => void setSetting({ compact: false })),
+  );
+}
 
 /** Transcript length when the user last closed the bar's reply card: nothing older is shown again. */
 let barHiddenUpTo = 0;
@@ -368,12 +391,12 @@ function renderComposer(bar: boolean): HTMLElement {
         { class: 'composer-row' },
         toggle('toggle-screen', 'Screen', s.screenAccess ? 'Hover sees your screen with each message. Click to turn off.' : 'Let Hover see your screen with each message', s.screenAccess, 'eye', () => setSetting({ screenAccess: !s.screenAccess })),
         toggle('toggle-act', 'Act', s.actionsEnabled ? 'Hover can click and type in your apps, asking first. Click to turn off.' : 'Let Hover click and type in your apps (it asks first)', s.actionsEnabled, 'pointer', () => setSetting({ actionsEnabled: !s.actionsEnabled })),
-        toggle('toggle-live', state.live === 'connecting' ? 'Connecting…' : 'Live', liveActive() ? 'Live: Gemini hears your microphone and sees your screen continuously. Click to stop.' : 'Go live with Gemini: it hears you and sees your screen continuously, and answers in text. Audio and screen are streamed to Google while this is on.', liveActive(), 'live', () => setLive(!liveActive())),
+        // In the bar, Live sits in the More menu until it is on.
+        bar && !liveActive() && state.live !== 'connecting' ? null : toggle('toggle-live', state.live === 'connecting' ? 'Connecting…' : 'Live', liveActive() ? 'Live: Gemini hears your microphone and sees your screen continuously. Click to stop.' : 'Go live with Gemini: it hears you and sees your screen continuously, and answers in text. Audio and screen are streamed to Google while this is on.', liveActive(), 'live', () => setLive(!liveActive())),
         liveActive() ? null : toggle('toggle-listen', LISTEN_TEXT[voiceState], 'Talk instead of typing. Hover keeps listening and sends what you say; speech is turned into text on this computer.', voiceState !== 'off' && voiceState !== 'error', 'mic', () => setListening(!state.settings.listening)),
         h('div', { class: 'spacer' }),
         sendBtn,
-        bar ? h('button', { class: 'icon-btn', title: 'New chat: forget this conversation', 'aria-label': 'New chat', onClick: () => api.newChat() }, icon('plus')) : null,
-        bar ? h('button', { class: 'icon-btn', id: 'settings-btn', title: 'Settings', 'aria-label': 'Settings', onClick: openSettings }, icon('gear')) : null,
+        bar ? h('button', { class: 'icon-btn', id: 'more-btn', title: 'More: Live, new chat, settings, full window', 'aria-label': 'More', 'aria-expanded': String(barMoreOpen), onClick: () => ((barMoreOpen = !barMoreOpen), render()) }, icon('more')) : null,
       ),
       (() => {
         const note = h('div', { class: 'voice-note', id: 'voice-note' }, voiceError);

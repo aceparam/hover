@@ -202,7 +202,7 @@ footer { border-top: 1px solid var(--border); padding: 10px; }
 .bar footer { border: 0; padding: 0; }
 .bar .composer { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; padding: 5px 6px 5px 6px; border-radius: 22px; background: var(--bg); box-shadow: 0 4px 16px rgba(0, 0, 0, 0.28); -webkit-app-region: drag; }
 .bar .composer textarea, .bar .composer button { -webkit-app-region: no-drag; }
-.bar .composer textarea { flex: 1; width: auto; min-width: 120px; max-height: 96px; }
+.bar .composer textarea { flex: 1; width: auto; min-width: 90px; max-height: 96px; }
 .bar .composer-row { margin: 0; gap: 4px; }
 .bar .composer-row .spacer { display: none; }
 /* In the bar the switches are icons; their names are in the tooltips. */
@@ -219,6 +219,14 @@ footer { border-top: 1px solid var(--border); padding: 10px; }
 @keyframes shade { 50% { transform: scaleX(0.72); opacity: 0.2; } }
 @media (prefers-reduced-motion: reduce) { .composer.busy .mark-orb, .composer.busy .mark-shadow { animation: none; } }
 .card-wrap { position: relative; display: flex; flex-direction: column; background: var(--bg); border: 1px solid var(--border); border-radius: 16px; box-shadow: 0 6px 20px rgba(0, 0, 0, 0.28); overflow: hidden; }
-.bar main.card-view { flex: none; max-height: 400px; padding: 12px 34px 12px 14px; }
+.bar main.card-view { flex: none; max-height: 320px; padding: 10px 30px 10px 12px; font-size: 13px; }
+.bar .composer-row .icon-btn, .bar .composer-row .send { width: 28px; height: 28px; }
+.bar-more { display: flex; flex-wrap: wrap; gap: 4px; padding: 6px; background: var(--bg); border: 1px solid var(--border); border-radius: 14px; box-shadow: 0 6px 20px rgba(0, 0, 0, 0.28); }
+.bar-more-item { flex: 1 1 45%; display: flex; align-items: center; gap: 6px; padding: 6px 8px; border: 0; border-radius: 9px; background: none; color: var(--text); font: inherit; font-size: 12.5px; text-align: left; cursor: pointer; }
+.bar-more-item:hover { background: var(--bg-hover); }
+.bar-more-item svg { width: 14px; height: 14px; color: var(--text-dim); }
+.bar-more-item[aria-pressed='true'] svg { color: var(--accent); }
 .card-close { position: absolute; top: 6px; right: 6px; width: 24px; height: 24px; }
 .card-close svg { width: 13px; height: 13px; }
+/* In the bar, an approval's buttons are smaller so they fit on one line. */
+.bar .approve .btn { padding: 4px 9px; font-size: 12px; }

@@ -1,8 +1,8 @@
 /** Geometry of the compact bar: centred at the top of a display, only as tall as what it shows. */
-export const BAR_WIDTH = 580;
+export const BAR_WIDTH = 360;
 export const BAR_TOP = 6;
 export const BAR_MIN_HEIGHT = 48;
-export const BAR_MAX_HEIGHT = 520;
+export const BAR_MAX_HEIGHT = 440;
 
 interface Rect {
   x: number;

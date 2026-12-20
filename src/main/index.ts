@@ -17,7 +17,7 @@ import { checkForUpdate, RELEASES_PAGE, type UpdateInfo } from './update';
 const E2E = !app.isPackaged && process.env.HOVER_E2E === '1';
 if (E2E && process.env.HOVER_USER_DATA) app.setPath('userData', process.env.HOVER_USER_DATA);
 
-const WIDTH = 440;
+const WIDTH = 400;
 const HEIGHT = 640;
 const MARGIN = 24;
 const asset = (name: string) => path.join(__dirname, '..', '..', 'assets', name);
