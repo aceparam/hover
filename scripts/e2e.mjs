@@ -384,6 +384,8 @@ $p = 0; [void][W.F]::GetWindowThreadProcessId([W.F]::GetForegroundWindow(), [ref
       // and the helper must stay in step with Hover afterwards (a late answer once shifted every later one).
       const long = `${'Long text check, '.repeat(75)}done.`;
       const longBegan = Date.now();
+      // A new chat, so the reply waited for below is this request's and not the one before.
+      await page.click('[aria-label="New chat"]');
       await send(`just type ${long}`);
       await page.locator('.tool.pending').waitFor();
       await page.click('.approve .btn:has-text("Allow")');
@@ -394,7 +396,7 @@ $p = 0; [void][W.F]::GetWindowThreadProcessId([W.F]::GetForegroundWindow(), [ref
       assert.match(longReply, /Keystrokes were sent to the window titled ".*Notepad/, `long typing should finish, got: ${longReply}`);
       let longContent = '';
       for (let i = 0; i < 10 && !longContent.includes(long); i++) longContent = await readNotepad();
-      assert.ok(longContent.includes(long), `Notepad should contain all ${long.length} typed characters`);
+      assert.ok(longContent.includes(long), `Notepad should contain all ${long.length} typed characters, it has ${longContent.length}: ${JSON.stringify(longContent.slice(-80))}`);
       step(`long typing (${long.length} characters) finishes and lands in Notepad in ${Math.round((Date.now() - longBegan) / 1000)} s`);
     } finally {
       notepad.kill();
