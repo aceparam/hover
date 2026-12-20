@@ -264,6 +264,8 @@ interface Batch {
   actions: number;
   /** The result given to the quick model's hand_over call, when it made one. */
   handOver: ToolResult | null;
+  /** Calls not run because the screen had changed since the screenshot: nothing went wrong, the model only has to look again. */
+  refused: Set<string>;
 }
 
 /** Requests that differ only in case, punctuation or spacing are the same request. */
@@ -523,10 +525,11 @@ export class Agent {
         const byId = new Map(batch.results.map((r) => [r.id, r]));
         const results = result.toolCalls.map((c) => byId.get(c.id) ?? { id: c.id, name: c.name, text: 'Not run.', isError: true });
         if (turn.main && !abort.signal.aborted) {
-          // The quick model asked for the main model, or one of its actions went wrong (not the user saying no).
+          // The quick model asked for the main model, or one of its actions went wrong (not the user saying no,
+          // and not a click held back because the screen had changed, which only needs another look).
           const acted = (r: ToolResult): boolean => turn!.tools.find((t) => t.name === r.name)?.group === 'action';
           if (batch.handOver) await this.handOver(turn, batch.handOver, settings);
-          else if (results.some((r) => r.isError && acted(r) && !r.text.startsWith('Not run') && ![DECLINED, CANCELLED, SKIPPED].includes(r.text))) this.toMain(turn, settings);
+          else if (results.some((r) => r.isError && acted(r) && !batch.refused.has(r.id) && !r.text.startsWith('Not run') && ![DECLINED, CANCELLED, SKIPPED].includes(r.text))) this.toMain(turn, settings);
         }
         turn.session.addToolResults(results);
         if (abort.signal.aborted) return;
@@ -712,7 +715,7 @@ export class Agent {
 
   private newBatch(): Batch {
     this.batchClick = undefined;
-    return { results: [], halted: '', acted: false, focusReleased: false, screenshotInBatch: false, actions: 0, handOver: null };
+    return { results: [], halted: '', acted: false, focusReleased: false, screenshotInBatch: false, actions: 0, handOver: null, refused: new Set() };
   }
 
   /** Runs one call of a reply, after the ones before it. Adds exactly one result to the batch. */
@@ -853,6 +856,7 @@ export class Agent {
         this.setTool(itemId, 'error', message.split('\n')[0]!.slice(0, 300));
         if (err instanceof Refused) {
           results.push({ id: call.id, name: call.name, text: message, isError: true, image: err.image });
+          batch.refused.add(call.id);
           batch.screenshotInBatch = true;
         } else {
           fail(message);
@@ -986,7 +990,8 @@ export class Agent {
       // Where one look takes longer than the whole old fixed wait, a second look to confirm stillness costs more than it saves.
       if (changed && lookMs > SETTLE_MS) break;
       if (!changed && waited >= limit) break;
-      if (waited >= SETTLE_MAX_MS) break;
+      // The next look would end past the limit: stop with this one.
+      if (waited + lookMs >= SETTLE_MAX_MS) break;
       const step = await pass(SETTLE_POLL_MS);
       waited += step;
       const lookBegan = Date.now();
@@ -1135,6 +1140,25 @@ export class Agent {
     throw new Error(`Not clicked: item ${id} is no longer where it was, because the window changed after the earlier action. Use the list that comes with the next screenshot.`);
   }
 
+  /**
+   * Before clicking a listed item on a list that is still fresh: reads the
+   * window again and finds the item by its kind and name. Comparing pixels
+   * would stop the click for any change nearby (a hover highlight, a tooltip,
+   * a caret), though the item itself is still there. Null when the item cannot
+   * be confirmed this way; the pixel check then decides.
+   */
+  private async elementStillThere(target: ScreenTarget): Promise<{ x: number; y: number } | null> {
+    if (!this.listFresh || !this.useElements) return null;
+    const now = await this.readElements();
+    if (!now) return null;
+    const same = now.filter((el) => el.kind === target.kind && el.name === target.name);
+    const here = same.find((el) => Math.abs(el.x - target.x) <= 2 && Math.abs(el.y - target.y) <= 2);
+    if (here) return { x: target.x, y: target.y };
+    // Moved, but still the one control of that kind and name: the same thing the model and the approval named.
+    if (same.length === 1 && target.name) return { x: same[0]!.x, y: same[0]!.y };
+    return null;
+  }
+
   /** What an action will do, for the approval card. An item is named, so the user sees what would be clicked. */
   private describe(name: string, input: ToolInput): string {
     const target = name === 'click_element' ? this.targets[(input.id as number) - 1] : undefined;
@@ -1177,9 +1201,11 @@ export class Agent {
       case 'click_element': {
         const target = this.targets[(input.id as number) - 1];
         if (!target) throw new Error(`There is no item ${input.id} in the list that came with the most recent screenshot. Take a screenshot and use a number from its list, or click a position instead.`);
-        const p = await this.stillThere(target, input.id as number);
+        let p = await this.stillThere(target, input.id as number);
         this.refuseDeadClick(p);
-        await this.checkFresh(p);
+        const now = await this.elementStillThere(target);
+        if (now) p = now;
+        else await this.checkFresh(p);
         this.lastClick = p;
         this.batchClick = p;
         this.expectedCursor = p;

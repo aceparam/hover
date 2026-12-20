@@ -487,6 +487,30 @@ describe('system prompt', () => {
     expect(other.performed).toHaveLength(1);
   });
 
+  it('clicks a listed item that is still in the window, even when the screen near it changed (a hover highlight, a tooltip)', async () => {
+    const flat = new Uint8Array(320 * 160).fill(50);
+    const nearby = flat.slice();
+    for (let y = 75; y < 86; y++) nearby.fill(200, y * 320 + 150, y * 320 + 172);
+    const ok: ScreenTarget = { kind: 'button', name: 'OK', x: 1000, y: 500 };
+    let looks = 0;
+    const h = harness({ screenAccess: true, actionsEnabled: true }, [call({ name: 'click_element', input: { id: 1 } }), end('done')], 1, { platform: 'win32', list: () => [ok] }, () => (looks++ === 0 ? flat : nearby));
+    const stop = h.approve('once');
+    await h.agent.send('press OK');
+    stop();
+    expect(h.log.results[0]![0]!.isError).toBeFalsy();
+    expect(h.performed).toEqual([{ type: 'click', x: 1000, y: 500, button: 'left', count: 1 }]);
+
+    // When the item is gone from the window, the screen is compared as before and the click is held back.
+    let reads = 0;
+    let looks2 = 0;
+    const gone = harness({ screenAccess: true, actionsEnabled: true }, [call({ name: 'click_element', input: { id: 1 } }), end('done')], 1, { platform: 'win32', list: () => (reads++ === 0 ? [ok] : []) }, () => (looks2++ === 0 ? flat : nearby));
+    const stop2 = gone.approve('once');
+    await gone.agent.send('press OK');
+    stop2();
+    expect(gone.log.results[0]![0]!.text).toMatch(/changed after the screenshot you aimed on/);
+    expect(gone.performed).toEqual([]);
+  });
+
   it('stops when the user moves the pointer while it works without asking, and refuses over-long batches', async () => {
     let pointer = { x: 0, y: 0 };
     const three = call({ name: 'click', input: { x: 100, y: 100 } }, { name: 'press_keys', input: { keys: 'tab' } }, { name: 'click', input: { x: 200, y: 100 } });
@@ -736,6 +760,19 @@ describe('quick model', () => {
     await declined.agent.send('submit the form');
     stop2();
     expect(declined.log.models).toEqual(['small', 'small']);
+  });
+
+  it('stays on the quick model when a click is held back only because the screen changed', async () => {
+    const flat = new Uint8Array(320 * 160).fill(50);
+    const moved = flat.slice();
+    for (let y = 75; y < 86; y++) moved.fill(200, y * 320 + 150, y * 320 + 172);
+    let looks = 0;
+    const h = harness({ ...quick, screenAccess: true, actionsEnabled: true }, [() => ({ stop: 'tools', toolCalls: [{ id: 'a', name: 'click', input: { x: 500, y: 250 } }] }), end], 1, undefined, () => (looks++ === 0 ? flat : moved));
+    const stop = h.approve('once');
+    await h.agent.send('press it');
+    stop();
+    expect(h.log.results[0]![0]!.text).toMatch(/changed after the screenshot you aimed on/);
+    expect(h.log.models).toEqual(['small', 'small']);
   });
 
   it('is ignored when it belongs to another provider or is the main model itself', async () => {
