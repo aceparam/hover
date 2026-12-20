@@ -138,6 +138,9 @@ public static class HoverInput {
   [DllImport("user32.dll")] static extern bool AttachThreadInput(uint from, uint to, bool attach);
   [DllImport("kernel32.dll")] static extern uint GetCurrentThreadId();
   [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern int GetWindowText(IntPtr h, StringBuilder s, int max);
+  [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern int GetClassName(IntPtr h, StringBuilder s, int max);
+  [DllImport("user32.dll")] static extern int GetWindowLong(IntPtr h, int index);
+  [DllImport("user32.dll")] static extern short GetAsyncKeyState(int vk);
   [DllImport("user32.dll", SetLastError = true)] static extern uint SendInput(uint n, INPUT[] inputs, int size);
 
   const string BLOCKED = "Windows blocked the input. This happens when the target app runs as administrator; Hover cannot control those.";
@@ -148,7 +151,18 @@ public static class HoverInput {
   static uint Owner(IntPtr h) { uint pid; GetWindowThreadProcessId(h, out pid); return pid; }
   static uint ThreadOf(IntPtr h) { uint pid; return GetWindowThreadProcessId(h, out pid); }
   static string Title(IntPtr h) { var s = new StringBuilder(256); GetWindowText(h, s, 256); return s.ToString(); }
-  static bool Usable(IntPtr h) { return h != IntPtr.Zero && IsWindow(h) && IsWindowVisible(h) && Owner(h) != hover; }
+  static string ClassOf(IntPtr h) { var s = new StringBuilder(256); GetClassName(h, s, 256); return s.ToString(); }
+  // Parts of Windows itself that can hold the foreground for a moment but are never where typing should go:
+  // the desktop, the taskbar, the Start menu and search, notifications, the tray overflow, and tool or
+  // no-activate pop-ups. A notification has a title ("New notification"), so a title alone does not tell.
+  static bool Shellish(IntPtr h) {
+    string c = ClassOf(h);
+    if (c == "Progman" || c == "WorkerW" || c == "Shell_TrayWnd" || c == "Shell_SecondaryTrayWnd" || c == "NotifyIconOverflowWindow" ||
+        c == "Windows.UI.Core.CoreWindow" || c == "XamlExplorerHostIslandWindow" || c == "TopLevelWindowForOverflowXamlIsland" || c == "Shell_InputSwitchTopLevelWindow") return true;
+    int ex = GetWindowLong(h, -20);
+    return (ex & 0x00000080) != 0 || (ex & 0x08000000) != 0; // WS_EX_TOOLWINDOW, WS_EX_NOACTIVATE
+  }
+  static bool Usable(IntPtr h) { return h != IntPtr.Zero && IsWindow(h) && IsWindowVisible(h) && Owner(h) != hover && !Shellish(h); }
 
   // Remembers which app the user was last working in, so the keyboard can be
   // handed back to exactly that window after they have clicked or typed in Hover.
@@ -176,6 +190,9 @@ public static class HoverInput {
       uint fgThread = fg == IntPtr.Zero ? 0 : ThreadOf(fg);
       uint target = ThreadOf(h);
       // Windows only lets the thread that owns the keyboard give it away: join it for a moment.
+      // Windows only lets the process that sent the last input change the foreground window. On a real
+      // desktop that is the user's, so a mouse move of zero distance makes this helper the last sender.
+      Nudge();
       bool a = fgThread != 0 && fgThread != me && AttachThreadInput(me, fgThread, true);
       bool b = target != 0 && target != me && target != fgThread && AttachThreadInput(me, target, true);
       BringWindowToTop(h);
@@ -221,7 +238,7 @@ public static class HoverInput {
     if (trace.Length > 0) Note(trace);
     trace = "front=[" + Title(fg) + (fg != IntPtr.Zero && Owner(fg) == hoverPid ? " (Hover)" : "") + "] lastUsed=[" + (Usable(last) ? Title(last) : "none") + "]";
     // The taskbar or a pop-up in front (after a click on the tray icon, say) counts as no app at all.
-    bool shell = fg != IntPtr.Zero && Owner(fg) != hoverPid && Title(fg).Length == 0 && fg != last;
+    bool shell = fg != IntPtr.Zero && Owner(fg) != hoverPid && (Title(fg).Length == 0 || Shellish(fg)) && fg != last;
     if (fg == IntPtr.Zero || Owner(fg) == hoverPid || shell) {
       IntPtr h = Usable(last) ? last : IntPtr.Zero;
       if (h == IntPtr.Zero) {
@@ -249,6 +266,16 @@ public static class HoverInput {
   static void Key(ushort vk, ushort scan, uint flags) {
     var input = new INPUT(); input.type = 1; input.u.ki.vk = vk; input.u.ki.scan = scan; input.u.ki.flags = flags; Send(input);
   }
+  // A mouse move of zero distance: a real input event that changes nothing on screen. Blocked only
+  // when an app running as administrator is in front, which the next step reports anyway.
+  static void Nudge() { try { Mouse(0x0001u, 0); } catch { } }
+
+  // Ctrl or Shift still held down (from a shortcut the user just pressed) would turn typed letters into
+  // shortcuts in the app. Alt and the Windows key are left alone: letting them go on their own opens a menu.
+  static void ReleaseModifiers() {
+    foreach (int vk in new int[] { 0x11, 0x10 }) { if ((GetAsyncKeyState(vk) & 0x8000) != 0) Vk((ushort)vk, true); }
+  }
+
   // A real key press, with the hardware scan code that some apps insist on.
   static void Vk(ushort vk, bool up) {
     bool extended = (vk >= 0x21 && vk <= 0x28) || vk == 0x2D || vk == 0x2E || vk == 0x5B;
@@ -265,6 +292,10 @@ public static class HoverInput {
       SetCursorPos(x, y); Thread.Sleep(40);
       if (!GetCursorPos(out p) || Math.Abs(p.x - x) > 2 || Math.Abs(p.y - y) > 2) throw new Exception("The pointer could not be moved to that position.");
     }
+    // SetCursorPos alone sends no input event: apps that track the pointer through input (browsers,
+    // Electron apps, games) may not notice it arrived and ignore the press. A zero move tells them.
+    Nudge();
+    Thread.Sleep(20);
     IntPtr root = GetAncestor(WindowFromPoint(p), 2);
     if (root != IntPtr.Zero && Owner(root) == hoverPid) throw new Exception("Hover's own window is covering that spot. Ask the user to move Hover, or use the keyboard instead.");
     return root;
@@ -310,6 +341,7 @@ public static class HoverInput {
   }
 
   public static void Chord(int[] modifiers, int key) {
+    ReleaseModifiers();
     foreach (int m in modifiers) { Vk((ushort)m, false); Thread.Sleep(15); }
     Vk((ushort)key, false); Thread.Sleep(30); Vk((ushort)key, true);
     for (int i = modifiers.Length - 1; i >= 0; i--) { Thread.Sleep(15); Vk((ushort)modifiers[i], true); }
@@ -321,6 +353,7 @@ public static class HoverInput {
   // Types text as Unicode key events: works with any characters and any keyboard layout.
   public static void TypeText(string text) {
     // If another app comes to the front part-way, the rest would go to the wrong place: stop there.
+    ReleaseModifiers();
     uint app = Owner(GetForegroundWindow());
     int typed = 0;
     foreach (char c in text.Replace("\\r\\n", "\\n")) {

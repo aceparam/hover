@@ -1119,7 +1119,7 @@ export class Agent {
         // The check can only stop a click, never move one: the model is told which item to click instead.
         const target = typeof input.target === 'string' ? input.target.replace(/\s+/g, ' ').trim().slice(0, 100) : '';
         const check = checkClick(target, p, this.targets);
-        if (check.verdict === 'mismatch') throw new Error(mismatchMessage(target, check, this.targets));
+        if (check.verdict === 'mismatch' || check.verdict === 'near') throw new Error(mismatchMessage(target, check, this.targets));
         this.refuseDeadClick(p);
         await this.checkFresh(p);
         this.lastClick = p;
