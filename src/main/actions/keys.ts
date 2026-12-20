@@ -44,7 +44,11 @@ export function parseCombo(input: string): KeyCombo {
     if (key !== undefined) throw new Error(`"${input}" has more than one non-modifier key; press them one at a time`);
     key = KEY_ALIASES[name] ?? name;
   }
-  if (key === undefined) throw new Error(`"${input}" has no key to press`);
+  if (key === undefined) {
+    // Usually an attempt to open the Start menu or Spotlight to start an app: point at the direct way.
+    if (modifiers.length === 1 && modifiers[0] === 'cmd') throw new Error(`"${input}" alone cannot be pressed; to start an app use open_app, or press it with another key (for example win+r)`);
+    throw new Error(`"${input}" has no key to press`);
+  }
   if (!(KEY_NAMES as readonly string[]).includes(key) && [...key].length !== 1) throw new Error(`unknown key "${key}"`);
   return { modifiers, key };
 }

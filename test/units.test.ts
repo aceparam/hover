@@ -37,6 +37,8 @@ describe('key combos', () => {
     expect(parseCombo('Cmd+Shift+T')).toEqual({ modifiers: ['cmd', 'shift'], key: 't' });
     expect(parseCombo('control+return')).toEqual({ modifiers: ['ctrl'], key: 'enter' });
     expect(parseCombo('esc')).toEqual({ modifiers: [], key: 'escape' });
+    expect(() => parseCombo('win')).toThrow(/open_app/);
+    expect(() => parseCombo('ctrl+shift')).toThrow(/no key to press/);
     expect(parseCombo('ctrl++')).toEqual({ modifiers: ['ctrl'], key: '+' });
   });
   it('rejects nonsense', () => {
