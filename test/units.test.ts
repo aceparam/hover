@@ -479,7 +479,7 @@ describe('compact bar', () => {
   });
 
   it('narrows on a small display', () => {
-    expect(barBounds({ x: 0, y: 0, width: 500, height: 800 }, 52)).toMatchObject({ x: 24, width: 452 });
+    expect(barBounds({ x: 0, y: 0, width: 340, height: 800 }, 52)).toMatchObject({ x: 24, width: 292 });
   });
 });
 

@@ -499,7 +499,16 @@ $p = 0; [void][W.F]::GetWindowThreadProcessId([W.F]::GetForegroundWindow(), [ref
   assert.ok(bar.win.y - bar.area.y <= 10, `the bar sits at the top of the screen, got y=${bar.win.y}`);
   assert.ok(Math.abs(bar.win.x + bar.win.width / 2 - (bar.area.x + bar.area.width / 2)) <= 2, 'the bar is centred');
   assert.equal(await page.locator('.card-wrap').count(), 0, 'nothing is shown under the bar until there is a reply');
+  // A few pixels over at fractional display scaling, where Windows rounds window sizes.
+  assert.ok(bar.win.width <= 366, `the bar is narrow, got ${bar.win.width}`);
   await shot('7-bar');
+  // Live, New chat, Settings and the full window are one click away, under More.
+  await page.click('#more-btn');
+  await page.waitForSelector('#bar-more');
+  await waitFor(async () => (await geometry()).win.height > bar.win.height + 20, 'the window to grow for the More menu');
+  assert.deepEqual(await page.locator('#bar-more button').allInnerTexts(), ['Go Live', 'New chat', 'Settings', 'Full window']);
+  await page.click('#more-btn');
+  await waitFor(async () => Math.abs((await geometry()).win.height - bar.win.height) <= 2, 'the window to shrink after the More menu closes');
   await send('hello bar');
   await lastAssistant().filter({ hasText: 'hello bar' }).waitFor();
   await page.waitForFunction(() => !document.querySelector('#thinking'));
