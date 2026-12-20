@@ -27,6 +27,7 @@ const api: HoverApi = {
   requestMicrophone: invoke('requestMicrophone'),
   openExternal: invoke('openExternal'),
   showLog: invoke('showLog'),
+  saveLog: invoke('saveLog'),
   hide: invoke('hide'),
   layout: invoke('layout'),
   quit: invoke('quit'),

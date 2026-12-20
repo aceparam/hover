@@ -78,6 +78,15 @@ app.process().stderr?.on('data', (d) =>
     .filter(Boolean)
     .forEach(([, what, ms]) => (timings[what] ??= []).push(Number(ms))),
 );
+// How each keyboard hand-back went (Windows): kept, handed-back, refused or no-app.
+const focusResults = {};
+app.process().stderr?.on('data', (d) =>
+  String(d)
+    .split('\n')
+    .map((l) => /^\[focus\] ([a-z-]+)/.exec(l.trim()))
+    .filter(Boolean)
+    .forEach(([, result]) => (focusResults[result] = (focusResults[result] ?? 0) + 1)),
+);
 page.on('pageerror', (e) => console.error('[app]', e.message));
   page.on('pageerror', (e) => {
     failed = true;
@@ -524,6 +533,7 @@ $p = 0; [void][W.F]::GetWindowThreadProcessId([W.F]::GetForegroundWindow(), [ref
   console.error(err);
 } finally {
   const median = (list) => [...list].sort((a, b) => a - b)[Math.floor(list.length / 2)];
+  if (Object.keys(focusResults).length) console.log(`keyboard hand-backs: ${JSON.stringify(focusResults)}`);
   for (const [what, list] of Object.entries(timings)) {
     console.log(`timing ${what}: ${list.length} times, median ${median(list)} ms, total ${list.reduce((a, b) => a + b, 0)} ms (${list.join(', ')})`);
   }

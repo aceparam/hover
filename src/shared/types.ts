@@ -149,6 +149,8 @@ export interface HoverApi {
   openExternal(url: string): Promise<void>;
   /** Shows the diagnostics log in the file manager. */
   showLog(): Promise<void>;
+  /** Saves a copy of the diagnostics log in Downloads and shows it. False when there is nothing to save. */
+  saveLog(): Promise<boolean>;
   hide(): Promise<void>;
   /** Tells the main process which shape the window should take: the small top bar (with its content height) or the full panel. */
   layout(mode: 'bar' | 'panel', height: number): Promise<void>;
