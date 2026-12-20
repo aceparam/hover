@@ -1,5 +1,6 @@
 import { type BrowserWindow, desktopCapturer, nativeImage, screen, systemPreferences } from 'electron';
 import { activeWindowRect, captureRect } from './actions/drivers';
+import { type CaptureMethod, CapturePicker } from './capturePick';
 import { capSize, chooseDisplay, drawRing, fitSize, greyCopy, type ImageLimit, LOOK_WIDTH, matchSource, orderDisplays, type Rect, type ScreenFrame, toImagePoint } from './actions/geometry';
 import { type ImageData, UserFacingError } from './providers/types';
 
@@ -62,6 +63,15 @@ interface Grab {
   look?: Uint8Array;
 }
 
+const picker = new CapturePicker();
+/** Set only by the end-to-end check, to take a screenshot one particular way. */
+let forced: CaptureMethod | null = null;
+
+/** How long each way of taking a screenshot has been taking, for the diagnostics log. */
+export function captureSpeeds(): Record<CaptureMethod, number | undefined> {
+  return picker.averages();
+}
+
 async function grab(win: BrowserWindow | null, options: CaptureOptions): Promise<Grab> {
   const all = screen.getAllDisplays();
   const ordered = orderDisplays(all);
@@ -83,9 +93,21 @@ async function grab(win: BrowserWindow | null, options: CaptureOptions): Promise
     size = { width: Math.round(size.width * k), height: Math.round(size.height * k) };
   }
 
-  // Windows: straight from the screen through the input helper, far quicker than desktopCapturer.
-  const quick = await windowsShot(display, size);
-  if (quick) return finishGrab(quick, display, region, options, index, ordered.length);
+  // Windows: straight from the screen through the input helper when that has been the quicker way here.
+  const method = forced ?? (process.platform === 'win32' && !process.env.HOVER_E2E_ELECTRON_CAPTURE ? picker.pick() : 'electron');
+  if (method === 'quick') {
+    const began = Date.now();
+    const quick = await windowsShot(display, size);
+    if (quick) {
+      if (!forced) picker.record('quick', Date.now() - began);
+      return finishGrab(quick, display, region, options, index, ordered.length);
+    }
+    if (!forced) picker.fail('quick');
+  }
+  const electronBegan = Date.now();
+  // End-to-end test of a computer where Electron's screenshots are slow, as they are on some.
+  const slowBy = Number(process.env.HOVER_E2E_SLOW_ELECTRON_MS);
+  if (process.env.HOVER_E2E && slowBy > 0 && !forced) await delay(slowBy);
 
   const hideForCapture = !options.keepWindow && process.platform === 'linux' && win !== null && !win.isDestroyed() && win.isVisible();
   if (hideForCapture) {
@@ -111,6 +133,8 @@ async function grab(win: BrowserWindow | null, options: CaptureOptions): Promise
   if (found < 0) throw new UserFacingError('Hover could not tell which display it captured. Try again with the pointer on the display you are working on.');
   const thumb = sources[found]!.thumbnail;
   if (thumb.isEmpty()) throw new UserFacingError(screenPermissionHelp());
+  // Hiding the window on Linux is not part of the capture's own time.
+  if (!forced) picker.record('electron', Date.now() - electronBegan - (hideForCapture ? 150 : 0));
   return finishGrab(thumb, display, region, options, index, ordered.length);
 }
 
@@ -128,7 +152,7 @@ function finishGrab(thumb: Electron.NativeImage, display: Electron.Display, regi
 
 /** Windows: the display as a picture of the given size, taken by the input helper. Null when it cannot. */
 async function windowsShot(display: Electron.Display, size: { width: number; height: number }): Promise<Electron.NativeImage | null> {
-  if (process.platform !== 'win32' || process.env.HOVER_E2E_ELECTRON_CAPTURE) return null;
+  if (process.platform !== 'win32') return null;
   let physical: Rect;
   try {
     physical = screen.dipToScreenRect(null, display.bounds);
@@ -267,18 +291,19 @@ export async function compareCaptures(win: BrowserWindow): Promise<{ quickMs: nu
   const display = screen.getDisplayMatching(bounds);
   const ordered = orderDisplays(screen.getAllDisplays());
   const index = ordered.findIndex((d) => d.id === display.id);
-  let began = Date.now();
-  const quick = await captureScreen(win, { display: index + 1, look: true });
-  const quickMs = Date.now() - began;
-  process.env.HOVER_E2E_ELECTRON_CAPTURE = '1';
-  began = Date.now();
-  let slow: Capture;
-  try {
-    slow = await captureScreen(win, { display: index + 1, look: true });
-  } finally {
-    delete process.env.HOVER_E2E_ELECTRON_CAPTURE;
-  }
-  const electronMs = Date.now() - began;
+  const timed = async (method: CaptureMethod) => {
+    forced = method;
+    const began = Date.now();
+    try {
+      return { shot: await captureScreen(win, { display: index + 1, look: true }), ms: Date.now() - began };
+    } finally {
+      forced = null;
+    }
+  };
+  // The first copy warms the helper up; the second is the one timed.
+  await timed('quick');
+  const { shot: quick, ms: quickMs } = await timed('quick');
+  const { shot: slow, ms: electronMs } = await timed('electron');
   const a = quick.look;
   const b = slow.look;
   if (!a || !b || a.length !== b.length) return null;

@@ -88,5 +88,8 @@ jobs:
           # 0x009F sets the scaling in steps above the display's recommended value: 2 steps is 150% where 100% is recommended.
           [Dpi]::SystemParametersInfo(0x009F, 2, [IntPtr]::Zero, 1)
           Start-Sleep -Seconds 3
-      - name: End-to-end again at 150% display scaling
+      - name: End-to-end again at 150% display scaling, with Electron's screenshots made slow
         run: npm run e2e
+        env:
+          # Some computers take seconds per Electron screenshot: Hover must notice and use the quick way.
+          HOVER_E2E_SLOW_ELECTRON_MS: 1500

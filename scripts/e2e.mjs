@@ -539,6 +539,13 @@ $p = 0; [void][W.F]::GetWindowThreadProcessId([W.F]::GetForegroundWindow(), [ref
     // Mean difference in grey levels (0-255) over the area of Hover's window: near zero when it is left out.
     assert.ok(Number(m[3]) < 12, `the quick screenshot must leave Hover's window out like Electron's does (${shotChecks[0]})`);
     step(`quick screenshots leave Hover's window out and take ${m[1]} ms (Electron: ${m[2]} ms)`);
+    if (Number(process.env.HOVER_E2E_SLOW_ELECTRON_MS) > 0) {
+      const looks = [...(timings.look ?? []), ...(timings.glance ?? [])];
+      const quickOnes = looks.filter((ms) => ms < Number(process.env.HOVER_E2E_SLOW_ELECTRON_MS));
+      // After the first slow one, Hover should have switched to the quick way for nearly every screenshot.
+      assert.ok(looks.length > 0 && quickOnes.length >= looks.length - 2, `with slow Electron screenshots Hover switches to the quick way (${looks.join(', ')})`);
+      step(`with slow Electron screenshots Hover switched to the quick way: ${quickOnes.length} of ${looks.length} were quick`);
+    }
   }
 } catch (err) {
   failed = true;
