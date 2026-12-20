@@ -427,7 +427,11 @@ export function winBody(a: InputAction): string {
       return `$HoverApp = ${name}
 try { Start-Process -FilePath $HoverApp } catch {
   $HoverLike = '*' + [Management.Automation.WildcardPattern]::Escape($HoverApp) + '*'
-  $HoverFound = @(Get-StartApps | Where-Object { $_.Name -like $HoverLike } | Sort-Object @{ Expression = { $_.Name -ne $HoverApp } }, @{ Expression = { $_.Name.Length } }) | Select-Object -First 1
+  # Reading the Start menu takes a second or two: keep the list, and read it again only when the name is not in it.
+  $HoverPick = { @($HoverStartApps | Where-Object { $_.Name -like $HoverLike } | Sort-Object @{ Expression = { $_.Name -ne $HoverApp } }, @{ Expression = { $_.Name.Length } }) | Select-Object -First 1 }
+  $HoverFound = $null
+  if ($null -ne (Get-Variable -Name HoverStartApps -Scope Global -ErrorAction SilentlyContinue)) { $HoverFound = & $HoverPick }
+  if ($null -eq $HoverFound) { $global:HoverStartApps = @(Get-StartApps); $HoverFound = & $HoverPick }
   if ($null -eq $HoverFound) { throw ('No app named "' + $HoverApp + '" was found on this PC or in the Start menu.') }
   Start-Process -FilePath ('shell:AppsFolder\\' + $HoverFound.AppID)
   $HoverNote = $HoverFound.Name
@@ -719,12 +723,20 @@ class WindowsHost {
   }
 
   /** Runs one action. Resolves with the title of the window that received keystrokes, when there was one. */
-  run(script: string): Promise<string> {
+  run(script: string, timeoutMs = 15_000): Promise<string> {
     const job = this.queue.then(async () => {
       await this.start();
-      const answer = this.readLine(15_000);
+      const answer = this.readLine(timeoutMs);
       this.proc!.stdin.write(`${Buffer.from(script, 'utf8').toString('base64')}\n`);
-      const line = await answer;
+      let line: string;
+      try {
+        line = await answer;
+      } catch (err) {
+        // The helper is still busy with this job, and its late answer would be taken as the next job's.
+        // Start a fresh one instead: answers stay in step, and whatever it was still doing stops.
+        this.stop();
+        throw err;
+      }
       if (line === 'OK' || line.startsWith('OK ')) return Buffer.from(line.slice(3), 'base64').toString('utf8');
       const detail = line.startsWith('ERR ') ? Buffer.from(line.slice(4), 'base64').toString('utf8') : '';
       if (!detail) this.stop(true);
@@ -846,6 +858,11 @@ export function shutDown(): void {
   windowsHost.stop();
 }
 
+/** How long the helper may take for an action: typing takes about 25 ms a character on a slow PC, so long text gets longer. */
+export function helperTimeout(action: InputAction): number {
+  return action.type === 'type' ? 15_000 + 40 * [...action.text].length : 15_000;
+}
+
 /**
  * Performs one action. On Windows, resolves with the title of the window that
  * was clicked or that received the keystrokes, so the model is told where its
@@ -855,7 +872,7 @@ export async function perform(action: InputAction, platform: NodeJS.Platform = p
   if (platform === 'win32' && !windowsHost.broken) {
     const keyboard = action.type === 'type' || action.type === 'keys';
     try {
-      const title = await windowsHost.run(winBody(action));
+      const title = await windowsHost.run(winBody(action), helperTimeout(action));
       if (keyboard) await reportFocus();
       if (process.env.HOVER_E2E && (action.type === 'type' || action.type === 'keys')) {
         console.error(`[input] ${await windowsHost.run('$HoverNote = [HoverInput]::Trace()\n').catch(() => 'no trace')}`);

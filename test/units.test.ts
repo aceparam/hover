@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { describe, expect, it } from 'vitest';
-import { buildCommand, inputControlStatus } from '../src/main/actions/drivers';
+import { buildCommand, helperTimeout, inputControlStatus } from '../src/main/actions/drivers';
 import { capSize, imageLimitFor, fitSize, chooseDisplay, drawRing, ringRadius, toImagePoint, matchSource, orderDisplays, toDesktopPoint } from '../src/main/actions/geometry';
 import { instantCommand } from '../src/main/actions/instant';
 import { quickThinking } from '../src/main/providers/google';
@@ -583,5 +583,13 @@ describe('comparing the area around a click target', () => {
     expect(identicalLook(a, a.slice())).toBe(true);
     expect(identicalLook(a, caret)).toBe(false);
     expect(identicalLook(undefined, a)).toBe(false);
+  });
+});
+
+describe('helperTimeout', () => {
+  it('gives long text time to be typed', () => {
+    expect(helperTimeout({ type: 'keys', combo: { modifiers: [], key: 'enter' } })).toBe(15_000);
+    expect(helperTimeout({ type: 'type', text: 'hi' })).toBe(15_080);
+    expect(helperTimeout({ type: 'type', text: 'x'.repeat(1000) })).toBe(55_000);
   });
 });
