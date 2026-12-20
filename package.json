@@ -1,7 +1,7 @@
 {
   "name": "hover",
   "productName": "Hover",
-  "version": "0.2.6",
+  "version": "0.2.7",
   "private": true,
   "description": "A floating AI assistant that sits over any app, can see your screen when you allow it, and can act in your apps.",
   "author": "Hover contributors",
