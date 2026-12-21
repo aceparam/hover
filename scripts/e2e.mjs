@@ -562,6 +562,10 @@ $p = 0; [void][W.F]::GetWindowThreadProcessId([W.F]::GetForegroundWindow(), [ref
     assert.ok(await page.locator('.msg.user', { hasText: 'shopping list' }).count() > 0, 'the demo request was sent');
     step(`the demo runs while it is recorded, and the recording stops and is saved by itself (${Math.round(demoVideo.length / 1024)} KB)`);
     await page.fill('#input', '');
+    // Back to an empty chat for the checks below, through the More menu.
+    await page.click('#more-btn');
+    await page.click('#bar-new');
+    await page.waitForFunction(() => document.querySelectorAll('.msg').length === 0);
   }
   await send('hello bar');
   await lastAssistant().filter({ hasText: 'hello bar' }).waitFor();
