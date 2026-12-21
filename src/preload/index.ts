@@ -28,6 +28,8 @@ const api: HoverApi = {
   openExternal: invoke('openExternal'),
   showLog: invoke('showLog'),
   saveLog: invoke('saveLog'),
+  runSelfTest: invoke('runSelfTest'),
+  stopSelfTest: invoke('stopSelfTest'),
   hide: invoke('hide'),
   layout: invoke('layout'),
   quit: invoke('quit'),

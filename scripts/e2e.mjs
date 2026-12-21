@@ -421,6 +421,19 @@ $p = 0; [void][W.F]::GetWindowThreadProcessId([W.F]::GetForegroundWindow(), [ref
       for (let i = 0; i < 10 && !afterContent.includes(afterText); i++) afterContent = await readNotepad();
       assert.ok(afterContent.includes(afterText), 'the text typed after the restart is in Notepad');
       step('after a job runs past its time, the helper starts afresh and the next typing lands in Notepad');
+
+      // The self-test: every job is asked and checked, and one report is saved in Downloads with no message text in it.
+      await page.evaluate(() => window.hover.updateSettings({ screenAccess: true, actionsEnabled: true }));
+      const selfTest = await page.evaluate(() => window.hover.runSelfTest());
+      assert.ok(selfTest.ok, `the self-test should run: ${selfTest.message}`);
+      const downloads = await app.evaluate(({ app: electronApp }) => electronApp.getPath('downloads'));
+      const reportText = fs.readFileSync(path.join(downloads, selfTest.file), 'utf8');
+      fs.rmSync(path.join(downloads, selfTest.file), { force: true });
+      assert.match(reportText, /^Hover self-test report\nResult: 1 of 5 jobs passed/, `the report starts with the result: ${reportText.slice(0, 200)}`);
+      assert.match(reportText, /PASS {2}Work out a sum in Calculator/);
+      assert.doesNotMatch(reportText, /HoverTest-|The result is|Open Calculator/, 'the report holds no requests or replies');
+      await lastAssistant().filter({ hasText: 'Self-test finished: 1 of 5 jobs passed' }).waitFor();
+      step('the self-test runs its five jobs, checks each, and saves one report in Downloads');
     } finally {
       notepad.kill();
       notepad2.kill();
@@ -506,7 +519,7 @@ $p = 0; [void][W.F]::GetWindowThreadProcessId([W.F]::GetForegroundWindow(), [ref
   await page.click('#more-btn');
   await page.waitForSelector('#bar-more');
   await waitFor(async () => (await geometry()).win.height > bar.win.height + 20, 'the window to grow for the More menu');
-  assert.deepEqual(await page.locator('#bar-more button').allInnerTexts(), ['Go Live', 'New chat', 'Settings', 'Full window']);
+  assert.deepEqual(await page.locator('#bar-more button').allInnerTexts(), ['Go Live', 'New chat', 'Settings', 'Full window', ...(process.platform === 'win32' ? ['Self-test'] : [])]);
   await page.click('#more-btn');
   await waitFor(async () => Math.abs((await geometry()).win.height - bar.win.height) <= 2, 'the window to shrink after the More menu closes');
   await send('hello bar');

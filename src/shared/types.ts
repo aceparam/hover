@@ -120,6 +120,8 @@ export interface AppState {
   credentialsPersistent: boolean;
   /** A newer release, when one has been found. */
   update: UpdateNotice | null;
+  /** The system Hover runs on, for features that exist on some systems only. */
+  platform: NodeJS.Platform;
 }
 
 export interface UpdateNotice {
@@ -151,6 +153,10 @@ export interface HoverApi {
   showLog(): Promise<void>;
   /** Saves a copy of the diagnostics log in Downloads and shows it. False when there is nothing to save. */
   saveLog(): Promise<boolean>;
+  /** Runs the self-test (Windows): a fixed set of jobs, each checked, with a report saved in Downloads. */
+  runSelfTest(): Promise<{ ok: boolean; message: string; file?: string }>;
+  /** Stops a running self-test after the current step. */
+  stopSelfTest(): Promise<void>;
   hide(): Promise<void>;
   /** Tells the main process which shape the window should take: the small top bar (with its content height) or the full panel. */
   layout(mode: 'bar' | 'panel', height: number): Promise<void>;

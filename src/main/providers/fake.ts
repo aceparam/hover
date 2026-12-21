@@ -73,6 +73,11 @@ class FakeSession implements ChatSession {
         await new Promise((r) => setTimeout(r, 5));
       }
     };
+    // The self-test's jobs: only the sum is answered, so the end-to-end test sees one job pass and the rest fail.
+    if (/^Self-test \d+ of \d+:/.test(this.lastUser)) {
+      await say(/Calculator/.test(this.lastUser) ? 'The result is 5535.' : 'I did not do this one.');
+      return { stop: 'end', toolCalls: [] };
+    }
     // Types straight away, without clicking first: the keyboard has to end up in the user's app by itself.
     const justType = /^just type (.+)$/.exec(this.lastUser);
     if (justType && opts.tools.some((t) => t.name === 'type_text')) {
