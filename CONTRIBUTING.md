@@ -29,7 +29,13 @@ npm run e2e        # launches the real app and drives it (see below)
 
 `npm run e2e` needs Playwright (`npm install --no-save playwright`). On Linux it also needs an X11 display, `xdotool` and `xterm`; without a screen, run it under `xvfb-run -a -s "-screen 0 1280x800x24"`. It uses a scripted stand-in model, so no API key is needed.
 
-The layout of the source is described in the [README](README.md#layout).
+The layout of the source is described in [docs/development.md](docs/development.md#layout).
+
+## Where to start
+
+- Issues labelled [good first issue](https://github.com/aceparam/hover/issues?q=is%3Aissue+is%3Aopen+label%3A%22good+first+issue%22) are small and self-contained. Say in the issue that you are taking one, so two people don't do the same work.
+- Issues labelled [help wanted](https://github.com/aceparam/hover/issues?q=is%3Aissue+is%3Aopen+label%3A%22help+wanted%22) often need hardware the maintainers don't have, like a Mac or several monitors. A test report is a full contribution there.
+- Not sure where something lives? [docs/how-it-works.md](docs/how-it-works.md) explains the design and [docs/development.md](docs/development.md#layout) maps the source.
 
 ## Pull requests
 
