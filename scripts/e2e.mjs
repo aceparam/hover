@@ -549,7 +549,11 @@ $p = 0; [void][W.F]::GetWindowThreadProcessId([W.F]::GetForegroundWindow(), [ref
     await page.evaluate(() => window.hover.updateSettings({ screenAccess: true, actionsEnabled: true }));
     await page.click('#more-btn');
     await page.click('#bar-demo');
-    await page.locator('#self-test-note', { hasText: /The recording is in Downloads as hover-demo-.*\.webm/ }).waitFor({ timeout: 60_000 });
+    await page.locator('#recording-note').waitFor();
+    await page.waitForFunction((before) => {
+      const note = document.querySelector('#self-test-note')?.textContent ?? '';
+      return /The recording is in Downloads as hover-demo-.*\.webm/.test(note) && !note.includes(before);
+    }, videoName, { timeout: 60_000 });
     const demoName = /hover-demo-[^ ]*\.webm/.exec(await page.locator('#self-test-note').innerText())[0];
     const demoPath = path.join(await app.evaluate(({ app: electronApp }) => electronApp.getPath('downloads')), demoName);
     const demoVideo = fs.readFileSync(demoPath);

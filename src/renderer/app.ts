@@ -164,6 +164,7 @@ async function toggleRecording(): Promise<void> {
 /** Records the screen while Hover does a short demo, then saves the video. */
 async function startDemo(): Promise<void> {
   if (demoRunning || screenRecorder.active) return;
+  selfTestNote = '';
   const problem = await screenRecorder.start();
   if (problem) {
     selfTestNote = problem;
