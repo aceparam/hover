@@ -525,9 +525,40 @@ $p = 0; [void][W.F]::GetWindowThreadProcessId([W.F]::GetForegroundWindow(), [ref
   await page.click('#more-btn');
   await page.waitForSelector('#bar-more');
   await waitFor(async () => (await geometry()).win.height > bar.win.height + 20, 'the window to grow for the More menu');
-  assert.deepEqual(await page.locator('#bar-more button').allInnerTexts(), ['Go Live', 'New chat', 'Settings', 'Full window', ...(process.platform === 'win32' ? ['Self-test'] : [])]);
+  assert.deepEqual(await page.locator('#bar-more button').allInnerTexts(), ['Go Live', 'New chat', 'Settings', 'Full window', 'Record screen', ...(process.platform === 'win32' ? ['Run demo', 'Self-test'] : [])]);
   await page.click('#more-btn');
   await waitFor(async () => Math.abs((await geometry()).win.height - bar.win.height) <= 2, 'the window to shrink after the More menu closes');
+
+  // Recording the screen for a demo: a WebM video of the display, saved in Downloads.
+  await page.click('#more-btn');
+  await page.click('#bar-record');
+  await page.locator('#recording-note').waitFor();
+  await page.waitForTimeout(2000);
+  await page.click('#more-btn');
+  await page.click('#bar-record');
+  await page.locator('#self-test-note', { hasText: /The recording is in Downloads as hover-demo-.*\.webm/ }).waitFor({ timeout: 30_000 });
+  const videoName = /hover-demo-[^ ]*\.webm/.exec(await page.locator('#self-test-note').innerText())[0];
+  const videoPath = path.join(await app.evaluate(({ app: electronApp }) => electronApp.getPath('downloads')), videoName);
+  const video = fs.readFileSync(videoPath);
+  fs.rmSync(videoPath, { force: true });
+  assert.equal(video.readUInt32BE(0), 0x1a45dfa3, 'the recording is a WebM file');
+  assert.ok(video.length > 2000, `the recording holds video, got ${video.length} bytes`);
+  step(`a screen recording is saved in Downloads as a WebM video (${Math.round(video.length / 1024)} KB for 2 s)`);
+  if (process.platform === 'win32') {
+    // The built-in demo: recorded from start to finish, and the recording stops by itself when Hover has finished.
+    await page.evaluate(() => window.hover.updateSettings({ screenAccess: true, actionsEnabled: true }));
+    await page.click('#more-btn');
+    await page.click('#bar-demo');
+    await page.locator('#self-test-note', { hasText: /The recording is in Downloads as hover-demo-.*\.webm/ }).waitFor({ timeout: 60_000 });
+    const demoName = /hover-demo-[^ ]*\.webm/.exec(await page.locator('#self-test-note').innerText())[0];
+    const demoPath = path.join(await app.evaluate(({ app: electronApp }) => electronApp.getPath('downloads')), demoName);
+    const demoVideo = fs.readFileSync(demoPath);
+    fs.rmSync(demoPath, { force: true });
+    assert.equal(demoVideo.readUInt32BE(0), 0x1a45dfa3, 'the demo recording is a WebM file');
+    assert.ok(await page.locator('.msg.user', { hasText: 'shopping list' }).count() > 0, 'the demo request was sent');
+    step(`the demo runs while it is recorded, and the recording stops and is saved by itself (${Math.round(demoVideo.length / 1024)} KB)`);
+    await page.fill('#input', '');
+  }
   await send('hello bar');
   await lastAssistant().filter({ hasText: 'hello bar' }).waitFor();
   await page.waitForFunction(() => !document.querySelector('#thinking'));

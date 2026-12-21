@@ -1,6 +1,7 @@
 import DOMPurify from 'dompurify';
 import { marked } from 'marked';
 import { LiveAudio } from './live-audio';
+import { ScreenRecorder } from './recorder';
 import { stripWakeWord } from './speech-segmenter';
 import { Voice, type VoiceState } from './voice';
 import { PROVIDERS, type HoverApi, type AppState, type LiveEvent, type ChatEvent, type ConnectionStatus, type ModelInfo, type PermissionStatus, type ProviderId, type TranscriptItem } from '../shared/types';
@@ -58,6 +59,7 @@ const ICONS = {
   expand: '<path d="M15 3h6v6M9 21H3v-6M21 3l-7 7M3 21l7-7"/>',
   collapse: '<path d="M4 14h6v6M20 10h-6V4M14 10l7-7M3 21l7-7"/>',
   check: '<path d="M5 12.5l4.5 4.5L19 7.5"/>',
+  record: '<circle cx="12" cy="12" r="5" fill="currentColor"/>',
   more: '<circle cx="5" cy="12" r="1.6" fill="currentColor"/><circle cx="12" cy="12" r="1.6" fill="currentColor"/><circle cx="19" cy="12" r="1.6" fill="currentColor"/>',
 };
 
@@ -143,6 +145,48 @@ let barMoreOpen = false;
 let selfTestRunning = false;
 let selfTestNote = '';
 
+const screenRecorder = new ScreenRecorder(api);
+/** Set while the built-in demo runs, so the recording stops by itself when Hover has finished. */
+let demoRunning = false;
+
+/** Starts or stops a screen recording; what happened is shown under the bar. */
+async function toggleRecording(): Promise<void> {
+  if (screenRecorder.active) {
+    selfTestNote = 'Saving the recording…';
+    render();
+    selfTestNote = await screenRecorder.stop();
+  } else {
+    selfTestNote = (await screenRecorder.start()) ?? '';
+  }
+  render();
+}
+
+/** Records the screen while Hover does a short demo, then saves the video. */
+async function startDemo(): Promise<void> {
+  if (demoRunning || screenRecorder.active) return;
+  const problem = await screenRecorder.start();
+  if (problem) {
+    selfTestNote = problem;
+    render();
+    return;
+  }
+  demoRunning = true;
+  selfTestNote = '';
+  render();
+  // A moment of the screen before Hover starts, so the video does not open mid-action.
+  await new Promise((r) => setTimeout(r, 800));
+  const result = await api.runDemo().catch(() => ({ ok: false, message: 'The demo could not run.' }));
+  if (!result.ok) {
+    await screenRecorder.discard();
+    selfTestNote = result.message ?? 'The demo could not run.';
+  } else {
+    await new Promise((r) => setTimeout(r, 1500));
+    selfTestNote = await screenRecorder.stop();
+  }
+  demoRunning = false;
+  render();
+}
+
 /** Starts the self-test. Its result is added to the conversation; a problem starting it is shown under the bar. */
 function startSelfTest(): void {
   if (selfTestRunning) return;
@@ -176,6 +220,8 @@ function renderBarMore(): HTMLElement | null {
     item('bar-new', 'plus', 'New chat', () => (api.newChat(), render())),
     item('bar-settings', 'gear', 'Settings', openSettings),
     item('bar-expand', 'expand', 'Full window', () => void setSetting({ compact: false })),
+    item('bar-record', 'record', screenRecorder.active ? 'Stop recording' : 'Record screen', () => void toggleRecording(), screenRecorder.active),
+    state.platform === 'win32' && !screenRecorder.active ? item('bar-demo', 'live', 'Run demo', () => void startDemo()) : null,
     state.platform === 'win32' ? item('bar-self-test', 'check', selfTestRunning ? 'Stop self-test' : 'Self-test', () => (selfTestRunning ? void api.stopSelfTest() : startSelfTest())) : null,
   );
 }
@@ -428,6 +474,7 @@ function renderComposer(bar: boolean): HTMLElement {
         return note;
       })(),
       liveError ? h('div', { class: 'voice-note', id: 'live-note' }, liveError) : null,
+      screenRecorder.active ? h('div', { class: 'voice-note recording', id: 'recording-note' }, demoRunning ? 'Recording the demo. It stops by itself when Hover has finished.' : 'Recording the screen. Stop it under More.') : null,
       selfTestNote ? h('div', { class: 'voice-note', id: 'self-test-note' }, selfTestNote) : null,
     ),
   );
@@ -455,6 +502,8 @@ function submit(): void {
   }
   draft = '';
   if (inputEl) inputEl.value = '';
+  // A note about the last recording or self-test has been read by now.
+  if (selfTestNote && !screenRecorder.active) selfTestNote = '';
   autosize();
   // The first message ends the introduction: from now on Hover opens as the bar.
   if (state.settings.showGuide) void api.updateSettings({ showGuide: false }).then((saved) => (state.settings = saved));

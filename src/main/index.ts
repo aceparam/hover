@@ -1,6 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import { app, BrowserWindow, globalShortcut, ipcMain, Menu, nativeImage, net, safeStorage, screen, shell, systemPreferences, Tray } from 'electron';
+import { app, BrowserWindow, desktopCapturer, globalShortcut, ipcMain, Menu, nativeImage, net, safeStorage, screen, shell, systemPreferences, Tray } from 'electron';
 import { PROVIDERS, type ApprovalDecision, type AppState, type ChatEvent, type PermissionStatus, type ProviderId, type Settings } from '../shared/types';
 import { inputControlStatus, listElements, onFocusResult, perform, releaseKeyboard, shutDown, warmUp, type InputAction } from './actions/drivers';
 import { Agent, type ScreenTarget } from './agent';
@@ -109,12 +109,27 @@ function createWindow(): BrowserWindow {
     if (isHttpUrl(url)) void shell.openExternal(url);
     return { action: 'deny' };
   });
-  // The only permission Hover's own page may have is the microphone, for voice mode.
+  // The only permissions Hover's own page may have: the microphone, for voice mode, and the screen
+  // while the user records it from Hover's menu.
   w.webContents.session.setPermissionRequestHandler((wc, permission, callback, details) => {
     const types = (details as { mediaTypes?: string[] }).mediaTypes ?? [];
-    callback(wc === w.webContents && permission === 'media' && types.length > 0 && types.every((t) => t === 'audio'));
+    if (wc !== w.webContents) return callback(false);
+    if (permission === 'display-capture') return callback(recording !== null);
+    callback(permission === 'media' && types.length > 0 && types.every((t) => t === 'audio'));
   });
-  w.webContents.session.setPermissionCheckHandler((wc, permission, _origin, details) => wc === w.webContents && permission === 'media' && (details as { mediaType?: string }).mediaType === 'audio');
+  w.webContents.session.setPermissionCheckHandler((wc, permission, _origin, details) => wc === w.webContents && ((permission === 'media' && (details as { mediaType?: string }).mediaType === 'audio') || ((permission as string) === 'display-capture' && recording !== null)));
+  // A screen recording, only while the user has started one from Hover's menu: the display Hover is on, no audio.
+  w.webContents.session.setDisplayMediaRequestHandler((request, callback) => {
+    if (!recording || request.frame?.top !== w.webContents.mainFrame) return callback({});
+    const display = screen.getDisplayMatching(w.getBounds());
+    desktopCapturer
+      .getSources({ types: ['screen'], thumbnailSize: { width: 0, height: 0 } })
+      .then((sources) => {
+        const source = sources.find((src) => src.display_id === String(display.id)) ?? sources[0];
+        callback(source ? { video: source } : {});
+      })
+      .catch(() => callback({}));
+  });
 
   w.on('close', (e) => {
     if (!quitting) {
@@ -185,6 +200,67 @@ function firstSentence(text: string | undefined): string | undefined {
   const plain = text.replace(/[“"][^”"]*[”"]/g, '"…"').replace(/\s+/g, ' ').trim();
   const end = plain.search(/[.:](\s|$)/);
   return (end > 0 ? plain.slice(0, end + 1) : plain).slice(0, 160);
+}
+
+// ---------- demo recording ----------
+
+/** Set while the user records the screen from Hover's menu; nothing else may start a recording. */
+let recording: { startedAt: Date } | null = null;
+const MAX_RECORDING_BYTES = 1024 * 1024 * 1024;
+
+/**
+ * Starts a screen recording. While it runs, Hover's own window is left in the picture (it is
+ * normally kept out of captures), so the video shows what Hover did. The renderer records; the
+ * main process only allows it and saves the result.
+ */
+function startRecording(): { ok: boolean; message?: string } {
+  if (recording) return { ok: false, message: 'A recording is already running.' };
+  recording = { startedAt: new Date() };
+  win?.setContentProtection(false);
+  diagnostics.log('recording', { state: 'started' });
+  return { ok: true };
+}
+
+function endRecording(): void {
+  recording = null;
+  if (win && !win.isDestroyed()) win.setContentProtection(true);
+}
+
+/** Saves the finished recording in Downloads. Only a WebM video is accepted. */
+function saveRecording(data: unknown): { ok: boolean; message: string; file?: string } {
+  const started = recording?.startedAt ?? new Date();
+  endRecording();
+  const bytes = data instanceof ArrayBuffer ? Buffer.from(data) : ArrayBuffer.isView(data) ? Buffer.from(data.buffer, data.byteOffset, data.byteLength) : null;
+  // WebM files start with the EBML magic number.
+  if (!bytes || bytes.length < 4 || bytes.length > MAX_RECORDING_BYTES || bytes.readUInt32BE(0) !== 0x1a45dfa3) {
+    diagnostics.log('recording', { state: 'failed' });
+    return { ok: false, message: 'The recording could not be saved.' };
+  }
+  const file = path.join(app.getPath('downloads'), `hover-demo-${started.toISOString().replace(/[:.]/g, '-')}.webm`);
+  try {
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    fs.writeFileSync(file, bytes);
+  } catch {
+    return { ok: false, message: 'The recording could not be saved in Downloads.' };
+  }
+  diagnostics.log('recording', { state: 'saved', seconds: Math.round((Date.now() - started.getTime()) / 1000), kb: Math.round(bytes.length / 1024) });
+  if (!process.env.HOVER_E2E) shell.showItemInFolder(file);
+  return { ok: true, file: path.basename(file), message: `The recording is in Downloads as ${path.basename(file)}.` };
+}
+
+/** The demo Hover does while it is recorded: a short note in Notepad, saved in a folder of its own. */
+async function runDemo(): Promise<{ ok: boolean; message?: string }> {
+  const s = store.getSettings();
+  if (process.platform !== 'win32') return { ok: false, message: 'The demo runs on Windows for now. Record screen works everywhere: start it, then ask Hover anything.' };
+  if (agent.busy || selfTest) return { ok: false, message: 'Hover is busy. Try again when it has finished.' };
+  if (!s.model) return { ok: false, message: 'Choose a model first.' };
+  if (!s.screenAccess || !s.actionsEnabled) return { ok: false, message: 'Turn on Screen and Act first: the demo has Hover work in Notepad.' };
+  const dir = path.join(app.getPath('temp'), 'hover-demo');
+  fs.rmSync(dir, { recursive: true, force: true });
+  fs.mkdirSync(dir, { recursive: true });
+  agent.newChat();
+  await agent.send(`Open Notepad, write a short shopping list for a pasta dinner for four (five items, one per line), save it as ${path.join(dir, 'shopping-list.txt')}, then tell me in one line what you saved.`);
+  return { ok: true };
 }
 
 // ---------- self-test ----------
@@ -259,6 +335,7 @@ async function runSelfTest(): Promise<{ ok: boolean; message: string; file?: str
   const stamp = startedAt.toISOString().replace(/[:.]/g, '-');
   const file = path.join(app.getPath('downloads'), `hover-self-test-${stamp}.txt`);
   try {
+    fs.mkdirSync(path.dirname(file), { recursive: true });
     fs.writeFileSync(file, report);
   } catch {
     return { ok: false, message: 'The self-test ran, but its report could not be saved in Downloads.' };
@@ -587,6 +664,10 @@ function registerIpc(): void {
   });
 
   handle('runSelfTest', () => runSelfTest());
+  handle('startRecording', () => startRecording());
+  handle('saveRecording', (data: unknown) => saveRecording(data));
+  handle('cancelRecording', () => endRecording());
+  handle('runDemo', () => runDemo());
   handle('stopSelfTest', () => {
     if (!selfTest) return;
     selfTest.stopped = true;

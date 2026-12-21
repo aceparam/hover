@@ -230,3 +230,5 @@ footer { border-top: 1px solid var(--border); padding: 10px; }
 .card-close svg { width: 13px; height: 13px; }
 /* In the bar, an approval's buttons are smaller so they fit on one line. */
 .bar .approve .btn { padding: 4px 9px; font-size: 12px; }
+.voice-note.recording { color: #d33; }
+.bar-more-item#bar-record svg { color: #d33; }
