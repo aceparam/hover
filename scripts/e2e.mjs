@@ -421,6 +421,25 @@ $p = 0; [void][W.F]::GetWindowThreadProcessId([W.F]::GetForegroundWindow(), [ref
       for (let i = 0; i < 10 && !afterContent.includes(afterText); i++) afterContent = await readNotepad();
       assert.ok(afterContent.includes(afterText), 'the text typed after the restart is in Notepad');
       step('after a job runs past its time, the helper starts afresh and the next typing lands in Notepad');
+
+      // The self-test: every job is asked and checked, and one report is saved in Downloads with no message text in it.
+      await page.evaluate(() => window.hover.updateSettings({ screenAccess: true, actionsEnabled: true }));
+      // The previous request may still be finishing its turn: the self-test only starts once Hover is free.
+      let selfTest = { ok: false, message: 'not started' };
+      for (let i = 0; i < 20; i++) {
+        selfTest = await page.evaluate(() => window.hover.runSelfTest());
+        if (selfTest.ok || !/busy/.test(selfTest.message)) break;
+        await new Promise((r) => setTimeout(r, 500));
+      }
+      assert.ok(selfTest.ok, `the self-test should run: ${selfTest.message}`);
+      const downloads = await app.evaluate(({ app: electronApp }) => electronApp.getPath('downloads'));
+      const reportText = fs.readFileSync(path.join(downloads, selfTest.file), 'utf8');
+      fs.rmSync(path.join(downloads, selfTest.file), { force: true });
+      assert.match(reportText, /^Hover self-test report\nResult: 1 of 5 jobs passed/, `the report starts with the result: ${reportText.slice(0, 200)}`);
+      assert.match(reportText, /PASS {2}Work out a sum in Calculator/);
+      assert.doesNotMatch(reportText, /HoverTest-|The result is|Open Calculator/, 'the report holds no requests or replies');
+      await lastAssistant().filter({ hasText: 'Self-test finished: 1 of 5 jobs passed' }).waitFor();
+      step('the self-test runs its five jobs, checks each, and saves one report in Downloads');
     } finally {
       notepad.kill();
       notepad2.kill();
@@ -506,9 +525,48 @@ $p = 0; [void][W.F]::GetWindowThreadProcessId([W.F]::GetForegroundWindow(), [ref
   await page.click('#more-btn');
   await page.waitForSelector('#bar-more');
   await waitFor(async () => (await geometry()).win.height > bar.win.height + 20, 'the window to grow for the More menu');
-  assert.deepEqual(await page.locator('#bar-more button').allInnerTexts(), ['Go Live', 'New chat', 'Settings', 'Full window']);
+  assert.deepEqual(await page.locator('#bar-more button').allInnerTexts(), ['Go Live', 'New chat', 'Settings', 'Full window', 'Record screen', ...(process.platform === 'win32' ? ['Run demo', 'Self-test'] : [])]);
   await page.click('#more-btn');
   await waitFor(async () => Math.abs((await geometry()).win.height - bar.win.height) <= 2, 'the window to shrink after the More menu closes');
+
+  // Recording the screen for a demo: a WebM video of the display, saved in Downloads.
+  await page.click('#more-btn');
+  await page.click('#bar-record');
+  await page.locator('#recording-note').waitFor();
+  await page.waitForTimeout(2000);
+  await page.click('#more-btn');
+  await page.click('#bar-record');
+  await page.locator('#self-test-note', { hasText: /The recording is in Downloads as hover-demo-.*\.webm/ }).waitFor({ timeout: 30_000 });
+  const videoName = /hover-demo-[^ ]*\.webm/.exec(await page.locator('#self-test-note').innerText())[0];
+  const videoPath = path.join(await app.evaluate(({ app: electronApp }) => electronApp.getPath('downloads')), videoName);
+  const video = fs.readFileSync(videoPath);
+  fs.rmSync(videoPath, { force: true });
+  assert.equal(video.readUInt32BE(0), 0x1a45dfa3, 'the recording is a WebM file');
+  assert.ok(video.length > 2000, `the recording holds video, got ${video.length} bytes`);
+  step(`a screen recording is saved in Downloads as a WebM video (${Math.round(video.length / 1024)} KB for 2 s)`);
+  if (process.platform === 'win32') {
+    // The built-in demo: recorded from start to finish, and the recording stops by itself when Hover has finished.
+    await page.evaluate(() => window.hover.updateSettings({ screenAccess: true, actionsEnabled: true }));
+    await page.click('#more-btn');
+    await page.click('#bar-demo');
+    await page.locator('#recording-note').waitFor();
+    await page.waitForFunction((before) => {
+      const note = document.querySelector('#self-test-note')?.textContent ?? '';
+      return /The recording is in Downloads as hover-demo-.*\.webm/.test(note) && !note.includes(before);
+    }, videoName, { timeout: 60_000 });
+    const demoName = /hover-demo-[^ ]*\.webm/.exec(await page.locator('#self-test-note').innerText())[0];
+    const demoPath = path.join(await app.evaluate(({ app: electronApp }) => electronApp.getPath('downloads')), demoName);
+    const demoVideo = fs.readFileSync(demoPath);
+    fs.rmSync(demoPath, { force: true });
+    assert.equal(demoVideo.readUInt32BE(0), 0x1a45dfa3, 'the demo recording is a WebM file');
+    assert.ok(await page.locator('.msg.user', { hasText: 'shopping list' }).count() > 0, 'the demo request was sent');
+    step(`the demo runs while it is recorded, and the recording stops and is saved by itself (${Math.round(demoVideo.length / 1024)} KB)`);
+    await page.fill('#input', '');
+    // Back to an empty chat for the checks below, through the More menu.
+    await page.click('#more-btn');
+    await page.click('#bar-new');
+    await page.waitForFunction(() => document.querySelectorAll('.msg').length === 0);
+  }
   await send('hello bar');
   await lastAssistant().filter({ hasText: 'hello bar' }).waitFor();
   await page.waitForFunction(() => !document.querySelector('#thinking'));

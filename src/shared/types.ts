@@ -120,6 +120,8 @@ export interface AppState {
   credentialsPersistent: boolean;
   /** A newer release, when one has been found. */
   update: UpdateNotice | null;
+  /** The system Hover runs on, for features that exist on some systems only. */
+  platform: NodeJS.Platform;
 }
 
 export interface UpdateNotice {
@@ -151,6 +153,18 @@ export interface HoverApi {
   showLog(): Promise<void>;
   /** Saves a copy of the diagnostics log in Downloads and shows it. False when there is nothing to save. */
   saveLog(): Promise<boolean>;
+  /** Runs the self-test (Windows): a fixed set of jobs, each checked, with a report saved in Downloads. */
+  runSelfTest(): Promise<{ ok: boolean; message: string; file?: string }>;
+  /** Stops a running self-test after the current step. */
+  stopSelfTest(): Promise<void>;
+  /** Allows one screen recording, of the display Hover is on, and keeps Hover's window in the picture while it runs. */
+  startRecording(): Promise<{ ok: boolean; message?: string }>;
+  /** Saves a finished recording (WebM) in Downloads, and ends it. */
+  saveRecording(video: ArrayBuffer): Promise<{ ok: boolean; message: string; file?: string }>;
+  /** Ends a recording without saving it. */
+  cancelRecording(): Promise<void>;
+  /** The built-in demo (Windows): a short note in Notepad. Resolves when Hover has finished. */
+  runDemo(): Promise<{ ok: boolean; message?: string }>;
   hide(): Promise<void>;
   /** Tells the main process which shape the window should take: the small top bar (with its content height) or the full panel. */
   layout(mode: 'bar' | 'panel', height: number): Promise<void>;

@@ -1,6 +1,7 @@
 import DOMPurify from 'dompurify';
 import { marked } from 'marked';
 import { LiveAudio } from './live-audio';
+import { ScreenRecorder } from './recorder';
 import { stripWakeWord } from './speech-segmenter';
 import { Voice, type VoiceState } from './voice';
 import { PROVIDERS, type HoverApi, type AppState, type LiveEvent, type ChatEvent, type ConnectionStatus, type ModelInfo, type PermissionStatus, type ProviderId, type TranscriptItem } from '../shared/types';
@@ -57,6 +58,8 @@ const ICONS = {
   stop: '<rect x="7" y="7" width="10" height="10" rx="1.5" fill="currentColor"/>',
   expand: '<path d="M15 3h6v6M9 21H3v-6M21 3l-7 7M3 21l7-7"/>',
   collapse: '<path d="M4 14h6v6M20 10h-6V4M14 10l7-7M3 21l7-7"/>',
+  check: '<path d="M5 12.5l4.5 4.5L19 7.5"/>',
+  record: '<circle cx="12" cy="12" r="5" fill="currentColor"/>',
   more: '<circle cx="5" cy="12" r="1.6" fill="currentColor"/><circle cx="12" cy="12" r="1.6" fill="currentColor"/><circle cx="19" cy="12" r="1.6" fill="currentColor"/>',
 };
 
@@ -138,6 +141,70 @@ new ResizeObserver(() => state && syncLayout()).observe(root);
 
 /** Whether the bar's small menu (Live, New chat, Settings, full window) is open. */
 let barMoreOpen = false;
+/** While the self-test runs, Stop ends the whole test rather than only the current job. */
+let selfTestRunning = false;
+let selfTestNote = '';
+
+const screenRecorder = new ScreenRecorder(api);
+/** Set while the built-in demo runs, so the recording stops by itself when Hover has finished. */
+let demoRunning = false;
+
+/** Starts or stops a screen recording; what happened is shown under the bar. */
+async function toggleRecording(): Promise<void> {
+  if (screenRecorder.active) {
+    selfTestNote = 'Saving the recording…';
+    render();
+    selfTestNote = await screenRecorder.stop();
+  } else {
+    selfTestNote = (await screenRecorder.start()) ?? '';
+  }
+  render();
+}
+
+/** Records the screen while Hover does a short demo, then saves the video. */
+async function startDemo(): Promise<void> {
+  if (demoRunning || screenRecorder.active) return;
+  selfTestNote = '';
+  const problem = await screenRecorder.start();
+  if (problem) {
+    selfTestNote = problem;
+    render();
+    return;
+  }
+  demoRunning = true;
+  selfTestNote = '';
+  render();
+  // A moment of the screen before Hover starts, so the video does not open mid-action.
+  await new Promise((r) => setTimeout(r, 800));
+  const result = await api.runDemo().catch(() => ({ ok: false, message: 'The demo could not run.' }));
+  if (!result.ok) {
+    await screenRecorder.discard();
+    selfTestNote = result.message ?? 'The demo could not run.';
+  } else {
+    await new Promise((r) => setTimeout(r, 1500));
+    selfTestNote = await screenRecorder.stop();
+  }
+  demoRunning = false;
+  render();
+}
+
+/** Starts the self-test. Its result is added to the conversation; a problem starting it is shown under the bar. */
+function startSelfTest(): void {
+  if (selfTestRunning) return;
+  selfTestRunning = true;
+  selfTestNote = '';
+  render();
+  void api
+    .runSelfTest()
+    .then((r) => {
+      if (!r.ok) selfTestNote = r.message;
+    })
+    .catch(() => (selfTestNote = 'The self-test could not run.'))
+    .finally(() => {
+      selfTestRunning = false;
+      render();
+    });
+}
 
 /** The bar keeps only what is used all the time; the rest is one click away here. */
 function renderBarMore(): HTMLElement | null {
@@ -154,6 +221,9 @@ function renderBarMore(): HTMLElement | null {
     item('bar-new', 'plus', 'New chat', () => (api.newChat(), render())),
     item('bar-settings', 'gear', 'Settings', openSettings),
     item('bar-expand', 'expand', 'Full window', () => void setSetting({ compact: false })),
+    item('bar-record', 'record', screenRecorder.active ? 'Stop recording' : 'Record screen', () => void toggleRecording(), screenRecorder.active),
+    state.platform === 'win32' && !screenRecorder.active ? item('bar-demo', 'live', 'Run demo', () => void startDemo()) : null,
+    state.platform === 'win32' ? item('bar-self-test', 'check', selfTestRunning ? 'Stop self-test' : 'Self-test', () => (selfTestRunning ? void api.stopSelfTest() : startSelfTest())) : null,
   );
 }
 
@@ -373,7 +443,8 @@ function renderComposer(bar: boolean): HTMLElement {
     },
   });
   inputEl.value = draft;
-  const sendBtn = h('button', { class: `send${state.busy ? ' stop' : ''}`, id: 'send', title: state.busy ? 'Stop' : 'Send', 'aria-label': state.busy ? 'Stop' : 'Send', onClick: () => (state.busy ? api.stop() : submit()) }, icon(state.busy ? 'stop' : 'send'));
+  const stopTitle = selfTestRunning ? 'Stop the self-test' : 'Stop';
+  const sendBtn = h('button', { class: `send${state.busy ? ' stop' : ''}`, id: 'send', title: state.busy ? stopTitle : 'Send', 'aria-label': state.busy ? stopTitle : 'Send', onClick: () => (state.busy ? (selfTestRunning ? api.stopSelfTest() : api.stop()) : submit()) }, icon(state.busy ? 'stop' : 'send'));
   sendBtn.disabled = !state.busy && !draft.trim();
   const toggle = (id: string, label: string, title: string, on: boolean, ic: keyof typeof ICONS, onClick: () => void) =>
     h('button', { class: 'toggle', id, title, 'aria-pressed': String(on), onClick }, icon(ic), label);
@@ -404,6 +475,8 @@ function renderComposer(bar: boolean): HTMLElement {
         return note;
       })(),
       liveError ? h('div', { class: 'voice-note', id: 'live-note' }, liveError) : null,
+      screenRecorder.active ? h('div', { class: 'voice-note recording', id: 'recording-note' }, demoRunning ? 'Recording the demo. It stops by itself when Hover has finished.' : 'Recording the screen. Stop it under More.') : null,
+      selfTestNote ? h('div', { class: 'voice-note', id: 'self-test-note' }, selfTestNote) : null,
     ),
   );
 }
@@ -430,6 +503,8 @@ function submit(): void {
   }
   draft = '';
   if (inputEl) inputEl.value = '';
+  // A note about the last recording or self-test has been read by now.
+  if (selfTestNote && !screenRecorder.active) selfTestNote = '';
   autosize();
   // The first message ends the introduction: from now on Hover opens as the bar.
   if (state.settings.showGuide) void api.updateSettings({ showGuide: false }).then((saved) => (state.settings = saved));
@@ -994,9 +1069,17 @@ function renderSettings(): HTMLElement {
           box.checked = s.diagnostics;
           return box;
         })(),
-        h('span', {}, h('strong', {}, 'Keep a diagnostics log'), h('small', {}, 'For bug reports. Records versions, which actions ran, whether they worked, error messages (which can name the app an action was aimed at) and how long each step took. Never your messages, replies, typed text or screenshots. The file stays on this computer; Hover does not send it anywhere.')),
+        h('span', {}, h('strong', {}, 'Keep a diagnostics log'), h('small', {}, 'For bug reports. Records versions, which actions ran, whether they worked, what kind of error stopped one (with quoted names left out) and how long each step took. Never your messages, replies, typed text or screenshots. The file stays on this computer; Hover does not send it anywhere.')),
       ),
       h('div', { class: 'row' }, h('button', { class: 'btn', id: 'save-log', title: 'Saves a copy in your Downloads folder, to attach to a bug report', onClick: () => void api.saveLog() }, 'Save log to Downloads'), h('button', { class: 'btn', id: 'show-log', onClick: () => api.showLog() }, 'Show log file'), h('button', { class: 'btn', id: 'show-guide', onClick: () => ((view = 'chat'), void setSetting({ showGuide: true })) }, 'Show getting-started steps')),
+      state.platform === 'win32'
+        ? h(
+            'div',
+            { class: 'row' },
+            h('button', { class: 'btn', id: 'run-self-test', title: 'Hover does five everyday jobs in a folder of its own (Notepad, File Explorer, Calculator, Settings), checks each, and saves a report in Downloads to send back. Each action still asks first.', onClick: () => ((view = 'chat'), render(), selfTestRunning ? void api.stopSelfTest() : startSelfTest()) }, selfTestRunning ? 'Stop self-test' : 'Run self-test'),
+            h('small', {}, 'Five everyday jobs, each checked. The report in Downloads holds timings and what worked, never messages or screenshots.'),
+          )
+        : null,
     ),
     h('div', { class: 'sheet-foot' }, h('span', {}, `Hover ${state.version}`, state.update ? h('a', { href: state.update.url, id: 'update-link' }, ` · ${state.update.version} is available`) : null), h('button', { class: 'btn danger', onClick: () => api.quit() }, 'Quit Hover')),
   );
