@@ -424,7 +424,13 @@ $p = 0; [void][W.F]::GetWindowThreadProcessId([W.F]::GetForegroundWindow(), [ref
 
       // The self-test: every job is asked and checked, and one report is saved in Downloads with no message text in it.
       await page.evaluate(() => window.hover.updateSettings({ screenAccess: true, actionsEnabled: true }));
-      const selfTest = await page.evaluate(() => window.hover.runSelfTest());
+      // The previous request may still be finishing its turn: the self-test only starts once Hover is free.
+      let selfTest = { ok: false, message: 'not started' };
+      for (let i = 0; i < 20; i++) {
+        selfTest = await page.evaluate(() => window.hover.runSelfTest());
+        if (selfTest.ok || !/busy/.test(selfTest.message)) break;
+        await new Promise((r) => setTimeout(r, 500));
+      }
       assert.ok(selfTest.ok, `the self-test should run: ${selfTest.message}`);
       const downloads = await app.evaluate(({ app: electronApp }) => electronApp.getPath('downloads'));
       const reportText = fs.readFileSync(path.join(downloads, selfTest.file), 'utf8');
