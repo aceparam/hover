@@ -559,8 +559,13 @@ $p = 0; [void][W.F]::GetWindowThreadProcessId([W.F]::GetForegroundWindow(), [ref
     const demoVideo = fs.readFileSync(demoPath);
     fs.rmSync(demoPath, { force: true });
     assert.equal(demoVideo.readUInt32BE(0), 0x1a45dfa3, 'the demo recording is a WebM file');
-    assert.ok(await page.locator('.msg.user', { hasText: 'shopping list' }).count() > 0, 'the demo request was sent');
-    step(`the demo runs while it is recorded, and the recording stops and is saved by itself (${Math.round(demoVideo.length / 1024)} KB)`);
+    assert.ok(await page.locator('.msg.user', { hasText: 'Pasta night' }).count() > 0, 'the demo request was sent');
+    // The demo opens Notepad, starts a new note and types the list there, in one go.
+    const demoTools = await page.locator('.tool').allInnerTexts();
+    assert.ok(demoTools.some((t) => /Open app/i.test(t) && /Done/.test(t)), `Notepad was opened: ${JSON.stringify(demoTools)}`);
+    assert.ok(demoTools.some((t) => /^Type/m.test(t) && /Notepad/.test(t)), `the list was typed into Notepad: ${JSON.stringify(demoTools)}`);
+    spawn('powershell', ['-NoProfile', '-Command', 'Get-Process notepad -ErrorAction SilentlyContinue | Stop-Process -Force'], { stdio: 'ignore' });
+    step(`the demo opens Notepad and types the list there while it is recorded, and the recording is saved by itself (${Math.round(demoVideo.length / 1024)} KB)`);
     await page.fill('#input', '');
     // Back to an empty chat for the checks below, through the More menu.
     await page.click('#more-btn');

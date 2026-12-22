@@ -7,7 +7,7 @@ import { Agent, type ScreenTarget } from './agent';
 import { OAuthError, OpenAIOAuth, signedOut } from './auth/openai-oauth';
 import { barBounds, BAR_MIN_HEIGHT } from './bar';
 import { captureScreen, captureSpeeds, compareCaptures, glanceScreen } from './capture';
-import { errorKind, formatReport, prepareFolder, SelfTestRecorder, windowsJobs } from './selftest';
+import { DEMO_REQUEST, errorKind, formatReport, prepareFolder, SelfTestRecorder, windowsJobs } from './selftest';
 import { LiveSession } from './live';
 import { FakeProvider } from './providers/fake';
 import { ProviderRegistry } from './providers';
@@ -248,18 +248,15 @@ function saveRecording(data: unknown): { ok: boolean; message: string; file?: st
   return { ok: true, file: path.basename(file), message: `The recording is in Downloads as ${path.basename(file)}.` };
 }
 
-/** The demo Hover does while it is recorded: a short note in Notepad, saved in a folder of its own. */
+
 async function runDemo(): Promise<{ ok: boolean; message?: string }> {
   const s = store.getSettings();
   if (process.platform !== 'win32') return { ok: false, message: 'The demo runs on Windows for now. Record screen works everywhere: start it, then ask Hover anything.' };
   if (agent.busy || selfTest) return { ok: false, message: 'Hover is busy. Try again when it has finished.' };
   if (!s.model) return { ok: false, message: 'Choose a model first.' };
-  if (!s.screenAccess || !s.actionsEnabled) return { ok: false, message: 'Turn on Screen and Act first: the demo has Hover work in Notepad.' };
-  const dir = path.join(app.getPath('temp'), 'hover-demo');
-  fs.rmSync(dir, { recursive: true, force: true });
-  fs.mkdirSync(dir, { recursive: true });
+  if (!s.screenAccess || !s.actionsEnabled) return { ok: false, message: 'Turn on Screen and Act first: the demo has Hover type in Notepad.' };
   agent.newChat();
-  await agent.send(`Open Notepad, write a short shopping list for a pasta dinner for four (five items, one per line), save it as ${path.join(dir, 'shopping-list.txt')}, then tell me in one line what you saved.`);
+  await agent.send(DEMO_REQUEST);
   return { ok: true };
 }
 
@@ -476,6 +473,10 @@ async function performAction(action: InputAction): Promise<string | void> {
   const passthrough = (action.type === 'click' || action.type === 'scroll' || action.type === 'drag') && win !== null && !win.isDestroyed();
   if (passthrough) win!.setIgnoreMouseEvents(true);
   try {
+    // An app Hover opens appears on the display Hover is on, where the user is looking (Windows).
+    if (action.type === 'openApp' && process.platform === 'win32' && win && !win.isDestroyed()) {
+      return await perform({ ...action, near: screen.dipToScreenRect(win, win.getBounds()) });
+    }
     return await perform(toDevice(action));
   } finally {
     if (passthrough && !win!.isDestroyed()) win!.setIgnoreMouseEvents(false);

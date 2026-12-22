@@ -15,7 +15,8 @@ export type InputAction =
   | { type: 'scroll'; x: number; y: number; direction: 'up' | 'down' | 'left' | 'right'; amount: number }
   | { type: 'type'; text: string }
   | { type: 'keys'; combo: KeyCombo }
-  | { type: 'openApp'; name: string };
+  /** `near`: on Windows, the app's window is moved onto the display holding this rectangle (physical pixels) if it opens elsewhere. */
+  | { type: 'openApp'; name: string; near?: { x: number; y: number; width: number; height: number } };
 
 export interface Command {
   file: string;
@@ -142,6 +143,12 @@ public static class HoverInput {
   [DllImport("user32.dll")] static extern int GetWindowLong(IntPtr h, int index);
   [DllImport("user32.dll")] static extern short GetAsyncKeyState(int vk);
   [DllImport("user32.dll", SetLastError = true)] static extern uint SendInput(uint n, INPUT[] inputs, int size);
+  [DllImport("user32.dll")] static extern IntPtr MonitorFromWindow(IntPtr h, uint flags);
+  [DllImport("user32.dll")] static extern IntPtr MonitorFromRect(ref RECT r, uint flags);
+  [DllImport("user32.dll")] static extern bool GetMonitorInfo(IntPtr m, ref MONITORINFO info);
+  [DllImport("user32.dll")] static extern bool IsZoomed(IntPtr h);
+  [DllImport("user32.dll")] static extern bool SetWindowPos(IntPtr h, IntPtr after, int x, int y, int w, int hgt, uint flags);
+  [StructLayout(LayoutKind.Sequential)] struct MONITORINFO { public int cbSize; public RECT rcMonitor; public RECT rcWork; public uint dwFlags; }
 
   const string BLOCKED = "Windows blocked the input. This happens when the target app runs as administrator; Hover cannot control those.";
   static uint hover;
@@ -215,6 +222,38 @@ public static class HoverInput {
     RECT r;
     if (!Usable(h) || IsIconic(h) || !GetWindowRect(h, out r)) return "";
     return r.left + "," + r.top + "," + (r.right - r.left) + "," + (r.bottom - r.top);
+  }
+
+  // The window in front now, to tell afterwards which window an app opened.
+  public static IntPtr Foreground() { return GetForegroundWindow(); }
+
+  // After an app was started: waits for its window to come to the front and, when it opened on another
+  // display than the one Hover is on (the rectangle given), moves it there, keeping its size where it fits.
+  // That is the display the user is looking at, and the one Hover shows the model and records.
+  public static string BringNear(IntPtr before, int x, int y, int w, int h, int waitMs) {
+    IntPtr win = IntPtr.Zero;
+    for (int waited = 0; waited <= waitMs; waited += 100) {
+      IntPtr fg = GetForegroundWindow();
+      if (fg != before && Usable(fg)) { win = fg; break; }
+      Thread.Sleep(100);
+    }
+    if (win == IntPtr.Zero) return "";
+    RECT want = new RECT { left = x, top = y, right = x + w, bottom = y + h };
+    IntPtr target = MonitorFromRect(ref want, 2);
+    if (target == IntPtr.Zero || MonitorFromWindow(win, 2) == target) return "";
+    var info = new MONITORINFO { cbSize = Marshal.SizeOf(typeof(MONITORINFO)) };
+    if (!GetMonitorInfo(target, ref info)) return "";
+    bool max = IsZoomed(win);
+    if (max) ShowWindow(win, 9);
+    RECT r;
+    if (!GetWindowRect(win, out r)) return "";
+    RECT a = info.rcWork;
+    int ww = Math.Min(r.right - r.left, a.right - a.left), wh = Math.Min(r.bottom - r.top, a.bottom - a.top);
+    int nx = a.left + (a.right - a.left - ww) / 2, ny = a.top + (a.bottom - a.top - wh) / 2;
+    // SWP_NOZORDER | SWP_NOACTIVATE
+    SetWindowPos(win, IntPtr.Zero, nx, ny, ww, wh, 0x0004 | 0x0010);
+    if (max) ShowWindow(win, 3);
+    return "moved";
   }
 
   // The window the user is working in, for reading what can be clicked in it. Zero when there is none.
@@ -424,7 +463,9 @@ export function winBody(a: InputAction): string {
       // "Calculator") are only known to the Start menu: find the closest name there and start it
       // through its app ID, as the Start menu does. The name is passed as data, never as code.
       const name = psQuote(a.name);
+      const near = a.near && [a.near.x, a.near.y, a.near.width, a.near.height].every(Number.isFinite) ? [a.near.x, a.near.y, a.near.width, a.near.height].map(Math.round) : null;
       return `$HoverApp = ${name}
+$HoverBefore = [HoverInput]::Foreground()
 try { Start-Process -FilePath $HoverApp } catch {
   $HoverLike = '*' + [Management.Automation.WildcardPattern]::Escape($HoverApp) + '*'
   # Reading the Start menu takes a second or two: keep the list, and read it again only when the name is not in it.
@@ -436,7 +477,8 @@ try { Start-Process -FilePath $HoverApp } catch {
   Start-Process -FilePath ('shell:AppsFolder\\' + $HoverFound.AppID)
   $HoverNote = $HoverFound.Name
 }
-`;
+${near ? `[void][HoverInput]::BringNear($HoverBefore, ${near.join(', ')}, 3000)
+` : ''}`;
     }
   }
 }
