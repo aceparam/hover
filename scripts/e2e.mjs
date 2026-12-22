@@ -550,6 +550,9 @@ $p = 0; [void][W.F]::GetWindowThreadProcessId([W.F]::GetForegroundWindow(), [ref
     await page.click('#more-btn');
     await page.click('#bar-demo');
     await page.locator('#recording-note').waitFor();
+    // Each action still asks first: allow the rest of this chat, as a user recording a demo would.
+    await page.locator('.tool.pending').waitFor({ timeout: 30_000 });
+    await page.click('.approve .btn:has-text("Allow all in this chat")');
     await page.waitForFunction((before) => {
       const note = document.querySelector('#self-test-note')?.textContent ?? '';
       return /The recording is in Downloads as hover-demo-.*\.webm/.test(note) && !note.includes(before);
