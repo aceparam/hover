@@ -440,6 +440,19 @@ $p = 0; [void][W.F]::GetWindowThreadProcessId([W.F]::GetForegroundWindow(), [ref
       assert.doesNotMatch(reportText, /HoverTest-|The result is|Open Calculator/, 'the report holds no requests or replies');
       await lastAssistant().filter({ hasText: 'Self-test finished: 1 of 5 jobs passed' }).waitFor();
       step('the self-test runs its five jobs, checks each, and saves one report in Downloads');
+
+      // Test mode: with the PC idle, the self-test runs by itself and the report goes to the chosen folder.
+      const reportDir = fs.mkdtempSync(path.join(os.tmpdir(), 'hover-test-mode-'));
+      await page.evaluate((folder) => window.hover.updateSettings({ testMode: true, testReportFolder: folder }), reportDir);
+      await app.evaluate(() => void (process.env.HOVER_E2E_IDLE_S = '900'));
+      await waitFor(() => fs.readdirSync(reportDir).some((f) => /^hover-self-test-.*\.txt$/.test(f)), 'test mode to save a report', 90_000);
+      await app.evaluate(() => void delete process.env.HOVER_E2E_IDLE_S);
+      await page.evaluate(() => window.hover.updateSettings({ testMode: false }));
+      const modeReport = fs.readFileSync(path.join(reportDir, fs.readdirSync(reportDir).find((f) => f.endsWith('.txt'))), 'utf8');
+      assert.match(modeReport, /^Hover self-test report\nResult: 1 of 5 jobs passed/);
+      await lastAssistant().filter({ hasText: 'Test mode: self-test finished: 1 of 5 jobs passed' }).waitFor();
+      fs.rmSync(reportDir, { recursive: true, force: true });
+      step('test mode runs the self-test by itself when the PC is idle, and saves the report in the chosen folder');
     } finally {
       notepad.kill();
       notepad2.kill();

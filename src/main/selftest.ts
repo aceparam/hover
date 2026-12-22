@@ -255,3 +255,27 @@ export const DEMO_REQUEST = [
   '- Basil',
   '- Parmesan',
 ].join('\n');
+
+/** Test mode: when it last ran, and how many runs there have been on the current day. */
+export interface TestModeState {
+  lastRun: number;
+  runsToday: number;
+  /** The local date the count is for, as YYYY-MM-DD. */
+  day: string;
+}
+
+/** How long the PC must have had no input, how far apart runs are, and how many a day at most. */
+export const TEST_MODE_IDLE_S = 10 * 60;
+export const TEST_MODE_GAP_MS = 2 * 60 * 60_000;
+export const TEST_MODE_RUNS_PER_DAY = 4;
+
+/** Whether test mode should start a run now. Resets the day's count when the date has changed. */
+export function testModeDue(state: TestModeState, now: number, idleSeconds: number): boolean {
+  const d = new Date(now);
+  const day = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+  if (state.day !== day) {
+    state.day = day;
+    state.runsToday = 0;
+  }
+  return idleSeconds >= TEST_MODE_IDLE_S && now - state.lastRun >= TEST_MODE_GAP_MS && state.runsToday < TEST_MODE_RUNS_PER_DAY;
+}
