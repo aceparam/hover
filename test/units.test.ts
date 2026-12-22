@@ -114,6 +114,11 @@ describe('input drivers', () => {
     expect(script).toContain('Get-StartApps');
     expect(script).toContain("Start-Process -FilePath ('shell:AppsFolder\\' + $HoverFound.AppID)");
     expect(script).not.toContain("'Bob's App'");
+    expect(script).not.toContain('[HoverInput]::BringNear(');
+    // With Hover's window given, the app's window is brought onto that display if it opened on another one.
+    const near = Buffer.from(buildCommand('win32', { type: 'openApp', name: 'notepad', near: { x: 2560.4, y: 0, width: 360, height: 60 } }).args.at(-1)!, 'base64').toString('utf16le');
+    expect(near).toContain('$HoverBefore = [HoverInput]::Foreground()');
+    expect(near).toContain('[void][HoverInput]::BringNear($HoverBefore, 2560, 0, 360, 60, 3000)');
   });
   it('refuses app names that are not plain names on Linux', () => {
     expect(() => buildCommand('linux', { type: 'openApp', name: 'x; rm -rf ~' })).toThrow();

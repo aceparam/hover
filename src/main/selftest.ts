@@ -238,3 +238,20 @@ export function formatReport(header: ReportHeader, jobs: JobRecord[]): string {
   lines.push('', 'The report holds no messages, replies, typed text or screenshots.', '', '--- details (JSON) ---', JSON.stringify({ header, jobs }, null, 2), '');
   return lines.join('\n');
 }
+
+/**
+ * The demo Hover does while it is recorded: a shopping list typed into a new note in Notepad. It is
+ * short, needs no file dialog, and every step shows on screen, so a stranger watching the video can
+ * follow it. Nothing is saved.
+ */
+export const DEMO_REQUEST = [
+  'Demo: open Notepad, press Ctrl+N for a new blank note, and type this shopping list exactly as written below. Do not save it.',
+  'Do the three steps in one go, then check the screen and say "Done" in one short line.',
+  '',
+  'Pasta night',
+  '- Spaghetti',
+  '- Tomatoes',
+  '- Garlic',
+  '- Basil',
+  '- Parmesan',
+].join('\n');

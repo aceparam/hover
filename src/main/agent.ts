@@ -152,6 +152,7 @@ export function systemPrompt(platform: NodeJS.Platform, opts: { screen: boolean;
         : []),
       'Be truthful about what happened. An action has only happened if you called its tool and the tool reported success: never say you typed, clicked or opened something that you did not call a tool for. After acting, check the screen: if the expected change is not visible, say so plainly and try another way instead of reporting success.',
       'Each action may need the user to approve it. If they decline, do not retry the same action; ask what they would like instead.',
+      'Work through the apps themselves. Do not open the Run dialog (Win+R), a terminal or PowerShell to run commands, unless the user asked for exactly that: if an app does not do what you need, say so. After open_app, the app is the front window: look at the screenshot before opening it again in another way.',
       'Stop and ask before anything that cannot be undone or that speaks for the user: sending messages or email, purchases or payments, deleting data, changing account or security settings. Never type passwords or other secrets.',
     );
   } else {

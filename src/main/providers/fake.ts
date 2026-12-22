@@ -73,6 +73,15 @@ class FakeSession implements ChatSession {
         await new Promise((r) => setTimeout(r, 5));
       }
     };
+    // The demo: Notepad, a new note, and the list, in one go.
+    if (/^Demo: open Notepad/.test(this.lastUser) && opts.tools.some((t) => t.name === 'open_app')) {
+      if (this.phase++ === 0) {
+        const list = this.lastUser.slice(this.lastUser.indexOf('\n\n') + 2);
+        return { stop: 'tools', toolCalls: [{ id: 'd1', name: 'open_app', input: { name: 'notepad' } }, { id: 'd2', name: 'press_keys', input: { keys: 'ctrl+n' } }, { id: 'd3', name: 'type_text', input: { text: list } }] };
+      }
+      await say(this.results?.map((r) => (r.isError ? `Failed: ${r.text}` : r.text)).join(' ') ?? '');
+      return { stop: 'end', toolCalls: [] };
+    }
     // The self-test's jobs: only the sum is answered, so the end-to-end test sees one job pass and the rest fail.
     if (/^Self-test \d+ of \d+:/.test(this.lastUser)) {
       await say(/Calculator/.test(this.lastUser) ? 'The result is 5535.' : 'I did not do this one.');

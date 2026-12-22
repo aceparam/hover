@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { describe, expect, it } from 'vitest';
-import { errorKind, formatReport, prepareFolder, SelfTestRecorder, windowsJobs } from '../src/main/selftest';
+import { DEMO_REQUEST, errorKind, formatReport, prepareFolder, SelfTestRecorder, windowsJobs } from '../src/main/selftest';
 
 const header = { version: '0.2.12', os: 'win32 10.0 x64', electron: '45', displays: '1536x960@1.25', model: 'openai/gpt', quickModel: '', fastReplies: true, startedAt: '2026-12-21T00:00:00.000Z', captureSpeeds: { quick: 150 } };
 
@@ -80,5 +80,13 @@ describe('self-test report', () => {
     const r = new SelfTestRecorder(() => 0);
     r.begin(windowsJobs('/tmp/x', 'c')[3]!);
     expect(r.end({ result: 'failed', reason: 'the answer was not 5535' }, { stopped: true })).toMatchObject({ result: 'not-checked', reason: 'stopped by the user' });
+  });
+});
+
+describe('demo', () => {
+  it('asks for a short, visible job with nothing to save', () => {
+    expect(DEMO_REQUEST).toMatch(/^Demo: open Notepad/);
+    expect(DEMO_REQUEST).toMatch(/Do not save it/);
+    expect(DEMO_REQUEST).not.toMatch(/save it as/i);
   });
 });
