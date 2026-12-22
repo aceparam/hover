@@ -319,6 +319,14 @@ export class Agent {
     this.delay = deps.delay ?? ((ms) => new Promise((r) => setTimeout(r, ms)));
   }
 
+  /**
+   * Test mode only: actions in this chat run without asking, as if the user had chosen "Allow all in
+   * this chat". The user turned test mode on knowing that; a new chat asks again.
+   */
+  allowAllInThisChat(): void {
+    this.allowAllThisChat = true;
+  }
+
   get busy(): boolean {
     return this.abort !== null;
   }

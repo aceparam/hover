@@ -50,6 +50,10 @@ export interface Settings {
   checkForUpdates: boolean;
   /** Keep a local log of what Hover did and what failed, for bug reports. Off by default. */
   diagnostics: boolean;
+  /** Windows: run the self-test by itself when the PC has been idle for a while, acting without asking during it. */
+  testMode: boolean;
+  /** Where test mode saves its reports. Empty: "Hover test reports" in Documents. */
+  testReportFolder: string;
   /** Show Hover as a small bar at the top of the screen instead of the full panel. */
   compact: boolean;
   /** Show the getting-started steps on the empty chat. */
@@ -70,6 +74,8 @@ export const DEFAULT_SETTINGS: Settings = {
   planAhead: true,
   checkForUpdates: true,
   diagnostics: false,
+  testMode: false,
+  testReportFolder: '',
   showGuide: true,
   compact: true,
 };
@@ -157,6 +163,8 @@ export interface HoverApi {
   runSelfTest(): Promise<{ ok: boolean; message: string; file?: string }>;
   /** Stops a running self-test after the current step. */
   stopSelfTest(): Promise<void>;
+  /** Lets the user pick the folder test mode saves its reports in. Resolves with the folder, or null when cancelled. */
+  chooseReportFolder(): Promise<string | null>;
   /** Allows one screen recording, of the display Hover is on, and keeps Hover's window in the picture while it runs. */
   startRecording(): Promise<{ ok: boolean; message?: string }>;
   /** Saves a finished recording (WebM) in Downloads, and ends it. */

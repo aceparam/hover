@@ -30,6 +30,7 @@ const api: HoverApi = {
   saveLog: invoke('saveLog'),
   runSelfTest: invoke('runSelfTest'),
   stopSelfTest: invoke('stopSelfTest'),
+  chooseReportFolder: invoke('chooseReportFolder'),
   startRecording: invoke('startRecording'),
   saveRecording: invoke('saveRecording'),
   cancelRecording: invoke('cancelRecording'),

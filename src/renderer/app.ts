@@ -1080,6 +1080,30 @@ function renderSettings(): HTMLElement {
             h('small', {}, 'Five everyday jobs, each checked. The report in Downloads holds timings and what worked, never messages or screenshots.'),
           )
         : null,
+      state.platform === 'win32'
+        ? h(
+            'label',
+            { class: 'check' },
+            (() => {
+              const box = h('input', { type: 'checkbox', id: 'test-mode', onChange: () => setSetting({ testMode: box.checked }) });
+              box.checked = s.testMode;
+              return box;
+            })(),
+            h(
+              'span',
+              {},
+              h('strong', {}, 'Test mode'),
+              h(
+                'small',
+                {},
+                'When this PC has had no mouse or keyboard input for 10 minutes, Hover runs the self-test by itself (at most 4 times a day, 2 hours apart) and acts without asking during it. Moving the mouse stops it. Each run uses your model, as a request would. Needs Screen and Act on. Reports are saved in: ',
+                h('code', { id: 'test-report-folder' }, s.testReportFolder || 'Documents\\Hover test reports'),
+                ' ',
+                h('button', { class: 'link', id: 'choose-report-folder', onClick: () => void api.chooseReportFolder().then((f) => f && ((s.testReportFolder = f), render())) }, 'Choose folder'),
+              ),
+            ),
+          )
+        : null,
     ),
     h('div', { class: 'sheet-foot' }, h('span', {}, `Hover ${state.version}`, state.update ? h('a', { href: state.update.url, id: 'update-link' }, ` · ${state.update.version} is available`) : null), h('button', { class: 'btn danger', onClick: () => api.quit() }, 'Quit Hover')),
   );

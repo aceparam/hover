@@ -90,3 +90,22 @@ describe('demo', () => {
     expect(DEMO_REQUEST).not.toMatch(/save it as/i);
   });
 });
+
+describe('test mode', () => {
+  it('runs only after ten idle minutes, two hours apart, four times a day at most', async () => {
+    const { testModeDue } = await import('../src/main/selftest');
+    const state = { lastRun: 0, runsToday: 0, day: '' };
+    const t0 = new Date(2026, 11, 22, 1, 0).getTime();
+    expect(testModeDue(state, t0, 120)).toBe(false);
+    expect(testModeDue(state, t0, 600)).toBe(true);
+    state.lastRun = t0;
+    state.runsToday = 1;
+    expect(testModeDue(state, t0 + 60 * 60_000, 3600)).toBe(false);
+    expect(testModeDue(state, t0 + 2 * 60 * 60_000, 3600)).toBe(true);
+    state.runsToday = 4;
+    expect(testModeDue(state, t0 + 10 * 60 * 60_000, 3600)).toBe(false);
+    // A new day starts the count again.
+    expect(testModeDue(state, new Date(2026, 11, 23, 1, 0).getTime(), 3600)).toBe(true);
+    expect(state.runsToday).toBe(0);
+  });
+});

@@ -1,13 +1,13 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import { app, BrowserWindow, desktopCapturer, globalShortcut, ipcMain, Menu, nativeImage, net, safeStorage, screen, shell, systemPreferences, Tray } from 'electron';
+import { app, BrowserWindow, desktopCapturer, dialog, globalShortcut, ipcMain, Menu, nativeImage, net, powerMonitor, safeStorage, screen, shell, systemPreferences, Tray } from 'electron';
 import { PROVIDERS, type ApprovalDecision, type AppState, type ChatEvent, type PermissionStatus, type ProviderId, type Settings } from '../shared/types';
 import { inputControlStatus, listElements, onFocusResult, perform, releaseKeyboard, shutDown, warmUp, type InputAction } from './actions/drivers';
 import { Agent, type ScreenTarget } from './agent';
 import { OAuthError, OpenAIOAuth, signedOut } from './auth/openai-oauth';
 import { barBounds, BAR_MIN_HEIGHT } from './bar';
 import { captureScreen, captureSpeeds, compareCaptures, glanceScreen } from './capture';
-import { DEMO_REQUEST, errorKind, formatReport, prepareFolder, SelfTestRecorder, windowsJobs } from './selftest';
+import { DEMO_REQUEST, errorKind, formatReport, prepareFolder, SelfTestRecorder, testModeDue, type TestModeState, windowsJobs } from './selftest';
 import { LiveSession } from './live';
 import { FakeProvider } from './providers/fake';
 import { ProviderRegistry } from './providers';
@@ -270,7 +270,7 @@ const SELF_TEST_JOB_MS = 4 * 60_000;
  * every action still waits for the user's approval (or "Allow all in this chat"). Everything the
  * jobs make is in a folder of Hover's own, which is removed afterwards. The report goes to Downloads.
  */
-async function runSelfTest(): Promise<{ ok: boolean; message: string; file?: string }> {
+async function runSelfTest(opts: { unattended?: boolean } = {}): Promise<{ ok: boolean; message: string; file?: string }> {
   const s = store.getSettings();
   if (process.platform !== 'win32') return { ok: false, message: 'The self-test runs on Windows for now.' };
   if (selfTest || agent.busy) return { ok: false, message: 'Hover is busy. Try again when it has finished.' };
@@ -286,6 +286,8 @@ async function runSelfTest(): Promise<{ ok: boolean; message: string; file?: str
   try {
     prepareFolder(dir);
     agent.newChat();
+    // Test mode: nobody is there to approve, and the user turned the mode on knowing that.
+    if (opts.unattended) agent.allowAllInThisChat();
     for (const [i, job] of jobs.entries()) {
       if (selfTest.stopped) break;
       recorder.begin(job);
@@ -309,6 +311,8 @@ async function runSelfTest(): Promise<{ ok: boolean; message: string; file?: str
       })();
       const done = recorder.end(verdict, { timedOut, stopped: selfTest.stopped });
       if (done) diagnostics.log('self-test', { job: done.id, result: done.result, seconds: done.seconds });
+      // The user came back and moved the pointer: they get their PC back, and the run ends here.
+      if (done?.errors['user-took-over']) selfTest.stopped = true;
     }
   } catch (err) {
     diagnostics.log('self-test', { state: 'failed', error: firstSentence(err instanceof Error ? err.message : String(err)) });
@@ -330,7 +334,7 @@ async function runSelfTest(): Promise<{ ok: boolean; message: string; file?: str
   };
   const report = formatReport(header, recorder.jobs);
   const stamp = startedAt.toISOString().replace(/[:.]/g, '-');
-  const file = path.join(app.getPath('downloads'), `hover-self-test-${stamp}.txt`);
+  const file = path.join(opts.unattended ? reportFolder() : app.getPath('downloads'), `hover-self-test-${stamp}.txt`);
   try {
     fs.mkdirSync(path.dirname(file), { recursive: true });
     fs.writeFileSync(file, report);
@@ -339,10 +343,40 @@ async function runSelfTest(): Promise<{ ok: boolean; message: string; file?: str
   }
   const passed = recorder.jobs.filter((j) => j.result === 'passed').length;
   diagnostics.log('self-test', { state: stopped ? 'stopped' : 'finished', passed, jobs: recorder.jobs.length });
-  if (!process.env.HOVER_E2E) shell.showItemInFolder(file);
-  const message = `${stopped ? 'Self-test stopped' : 'Self-test finished'}: ${passed} of ${recorder.jobs.length} jobs passed. The report is in Downloads as ${path.basename(file)}; you can send it as it is.`;
+  if (!process.env.HOVER_E2E && !opts.unattended) shell.showItemInFolder(file);
+  const where = opts.unattended ? `in ${file}` : `in Downloads as ${path.basename(file)}; you can send it as it is`;
+  const message = `${opts.unattended ? 'Test mode: ' : ''}${stopped ? 'self-test stopped' : 'self-test finished'}: ${passed} of ${recorder.jobs.length} jobs passed. The report is ${where}.`;
   agent.add({ kind: 'assistant', id: crypto.randomUUID(), text: message });
   return { ok: true, file: path.basename(file), message: `${stopped ? 'Self-test stopped' : 'Self-test finished'}: ${passed} of ${recorder.jobs.length} jobs passed. The report is in Downloads as ${path.basename(file)}.` };
+}
+
+// ---------- test mode ----------
+
+/** Where test mode saves its reports: the folder the user chose, or "Hover test reports" in Documents. */
+function reportFolder(): string {
+  const chosen = store.getSettings().testReportFolder;
+  try {
+    if (chosen && path.isAbsolute(chosen) && fs.statSync(chosen).isDirectory()) return chosen;
+  } catch {
+    /* gone or unreadable: use the default */
+  }
+  return path.join(app.getPath('documents'), 'Hover test reports');
+}
+
+const testMode: TestModeState = { lastRun: 0, runsToday: 0, day: '' };
+
+/** Once a minute: runs the self-test when test mode is on, the PC has been idle long enough, and a run is due. */
+function checkTestMode(): void {
+  const s = store.getSettings();
+  const now = Date.now();
+  const ready = process.platform === 'win32' && s.testMode && Boolean(s.model) && s.screenAccess && s.actionsEnabled && !selfTest && !agent.busy;
+  // The end-to-end test stands in for a PC left alone, without waiting ten minutes.
+  const idle = E2E && process.env.HOVER_E2E_IDLE_S ? Number(process.env.HOVER_E2E_IDLE_S) : powerMonitor.getSystemIdleTime();
+  if (!ready || !testModeDue(testMode, now, idle)) return;
+  testMode.lastRun = now;
+  testMode.runsToday++;
+  diagnostics.log('test-mode', { state: 'run', run: testMode.runsToday });
+  void runSelfTest({ unattended: true }).then((r) => diagnostics.log('test-mode', { state: r.ok ? 'done' : 'not-run', message: r.ok ? undefined : r.message }));
 }
 
 /** What a bug report needs to know about the computer. No names, paths or content. */
@@ -669,6 +703,13 @@ function registerIpc(): void {
   handle('saveRecording', (data: unknown) => saveRecording(data));
   handle('cancelRecording', () => endRecording());
   handle('runDemo', () => runDemo());
+  handle('chooseReportFolder', async () => {
+    const picked = await dialog.showOpenDialog(win!, { title: 'Folder for test mode reports', properties: ['openDirectory', 'createDirectory'] });
+    const folder = picked.canceled ? undefined : picked.filePaths[0];
+    if (!folder || !path.isAbsolute(folder)) return null;
+    store.updateSettings({ testReportFolder: folder });
+    return folder;
+  });
   handle('stopSelfTest', () => {
     if (!selfTest) return;
     selfTest.stopped = true;
@@ -787,6 +828,8 @@ if (!app.requestSingleInstanceLock()) {
     // Shortly after start, then once a day while Hover stays running.
     setTimeout(() => void lookForUpdate(), E2E ? 0 : 8000);
     setInterval(() => void lookForUpdate(), UPDATE_EVERY_MS).unref();
+    // Test mode, when the user has turned it on: a look once a minute at whether a run is due.
+    setInterval(checkTestMode, E2E ? 1000 : 60_000).unref();
   });
 
   app.on('before-quit', () => {
