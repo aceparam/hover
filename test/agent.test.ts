@@ -859,7 +859,7 @@ describe('actions run while the reply is still coming', () => {
     expect(h.agent.busy).toBe(false);
   });
 
-  it('still asks before each streamed action', async () => {
+  it('a decline stops the remaining streamed actions without a second approval', async () => {
     const h = harness({ actionsEnabled: true, fast: false }, [
       async (opts) => {
         opts.onToolCall!(key('a', 'tab'));
@@ -873,7 +873,9 @@ describe('actions run while the reply is still coming', () => {
     await h.agent.send('go');
     stop();
     expect(h.performed).toEqual([]);
-    expect(h.log.results[0]!.map((r) => r.text)).toEqual(['The user declined this action.', 'The user declined this action.']);
+    expect(h.events.filter((e) => e.type === 'approval-request')).toHaveLength(1);
+    expect(h.log.results[0]![0]?.text).toBe('The user declined this action.');
+    expect(h.log.results[0]![1]?.text).toContain('Skipped: an earlier action');
   });
 });
 
