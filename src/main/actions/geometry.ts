@@ -88,9 +88,14 @@ export interface ScreenFrame {
 export function toDesktopPoint(frame: ScreenFrame, x: number, y: number): { x: number; y: number } {
   const cx = Math.min(Math.max(x, 0), frame.image.width - 1);
   const cy = Math.min(Math.max(y, 0), frame.image.height - 1);
+  // Rounding a pixel center can reach the first coordinate outside the
+  // display, especially at equal or enlarged image sizes. Clamp the integer
+  // point after rounding, not just the source coordinate.
+  const xPoint = Math.round(frame.bounds.x + ((cx + 0.5) * frame.bounds.width) / frame.image.width);
+  const yPoint = Math.round(frame.bounds.y + ((cy + 0.5) * frame.bounds.height) / frame.image.height);
   return {
-    x: Math.round(frame.bounds.x + ((cx + 0.5) * frame.bounds.width) / frame.image.width),
-    y: Math.round(frame.bounds.y + ((cy + 0.5) * frame.bounds.height) / frame.image.height),
+    x: Math.max(frame.bounds.x, Math.min(xPoint, frame.bounds.x + frame.bounds.width - 1)),
+    y: Math.max(frame.bounds.y, Math.min(yPoint, frame.bounds.y + frame.bounds.height - 1)),
   };
 }
 
