@@ -30,6 +30,16 @@ describe('geometry', () => {
     expect(far.x).toBeLessThan(1920 + 2560);
     expect(far.y).toBeGreaterThanOrEqual(0);
   });
+  it('clamps rounded screen edges within equal-size, enlarged and Live frames', () => {
+    expect(toDesktopPoint({ image: { width: 1280, height: 720 }, bounds: { x: 0, y: 0, width: 1280, height: 720 } }, 1279, 719))
+      .toEqual({ x: 1279, y: 719 });
+    expect(toDesktopPoint({ image: { width: 600, height: 300 }, bounds: { x: -600, y: 40, width: 400, height: 200 } }, 599, 299))
+      .toEqual({ x: -201, y: 239 });
+    expect(toDesktopPoint({ image: { width: 1000, height: 1000 }, bounds: { x: -900, y: 80, width: 900, height: 600 } }, 1000, 1000))
+      .toEqual({ x: -1, y: 679 });
+    expect(toDesktopPoint({ image: { width: 1280, height: 720 }, bounds: { x: -1, y: -1, width: 1, height: 1 } }, 1279, 719))
+      .toEqual({ x: -1, y: -1 });
+  });
 });
 
 describe('key combos', () => {
