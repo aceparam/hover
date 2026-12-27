@@ -6,7 +6,7 @@ import { inputControlStatus, listElements, onFocusResult, perform, releaseKeyboa
 import { Agent, type ScreenTarget } from './agent';
 import { OAuthError, OpenAIOAuth, signedOut } from './auth/openai-oauth';
 import { barBounds, BAR_MIN_HEIGHT } from './bar';
-import { captureScreen, captureSpeeds, compareCaptures, glanceScreen } from './capture';
+import { captureLiveFrame, captureScreen, captureSpeeds, compareCaptures, glanceScreen } from './capture';
 import { DEMO_REQUEST, errorKind, formatReport, prepareFolder, SelfTestRecorder, testModeDue, type TestModeState, windowsJobs } from './selftest';
 import { LiveSession } from './live';
 import { FakeProvider } from './providers/fake';
@@ -644,7 +644,7 @@ function registerIpc(): void {
     if (live.current === 'on') live.text(text.trim().slice(0, 8000));
     else void agent.send(text);
   });
-  handle('stop', () => agent.stop());
+  handle('stop', () => { live.stop(); agent.stop(); });
   handle('newChat', () => {
     agent.newChat();
     void live.restart(true);
@@ -796,7 +796,8 @@ if (!app.requestSingleInstanceLock()) {
       getSettings: () => store.getSettings(),
       agent,
       // Smaller and lighter than a one-off screenshot: a frame goes out every second.
-      capture: () => captureScreen(win, { maxEdge: 1280, quality: 70, keepWindow: true }),
+      capture: () => captureLiveFrame(win, { maxEdge: 1280, quality: 70 }),
+      timing: (what, ms) => diagnostics.log('timing', { what, ms }),
       emit: (event) => {
         if (win && !win.isDestroyed()) win.webContents.send('hover:live', event);
         if (event.type === 'state') updateTrayMenu();

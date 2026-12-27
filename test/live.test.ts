@@ -24,7 +24,7 @@ const until = async (check: () => boolean, what: string) => {
   throw new Error(`timed out waiting for ${what}`);
 };
 
-async function harness(settings: Partial<Settings>) {
+async function harness(settings: Partial<Settings>, opts: { lazy?: boolean; frameInterval?: number; captureDelay?: number; captureTimeout?: number } = {}) {
   const received: any[] = [];
   const urls: string[] = [];
   let socket: WebSocket | undefined;
@@ -40,6 +40,7 @@ async function harness(settings: Partial<Settings>) {
     ws.on('message', (data) => {
       const message = JSON.parse(data.toString());
       received.push(message);
+      if (message.realtimeInput?.video) frameTimes.push(performance.now());
       if (message.setup) ws.send(JSON.stringify({ setupComplete: {} }));
     });
   });
@@ -50,6 +51,10 @@ async function harness(settings: Partial<Settings>) {
   const liveEvents: LiveEvent[] = [];
   const performed: InputAction[] = [];
   let frame = 'FRAME1';
+  let originX = 0;
+  let pointer = { x: 0, y: 0 };
+  const stats = { captures: 0, encodes: 0 };
+  const frameTimes: number[] = [];
   const agent = new Agent({
     getSettings: () => current,
     getProvider: () => {
@@ -59,7 +64,11 @@ async function harness(settings: Partial<Settings>) {
     capture: async () => {
       throw new Error('unused');
     },
-    perform: async (a) => void performed.push(a),
+    perform: async (a) => {
+      performed.push(a);
+      if (a.type === 'click') pointer = { x: a.x, y: a.y };
+    },
+    cursor: () => pointer,
     openUrl: async () => undefined,
     releaseFocus: async () => undefined,
     platform: 'win32',
@@ -70,10 +79,18 @@ async function harness(settings: Partial<Settings>) {
     baseUrl: `http://127.0.0.1:${(server.address() as AddressInfo).port}`,
     getSettings: () => current,
     agent,
-    capture: async () => ({ image: { mediaType: 'image/jpeg', base64: frame }, frame: { image: { width: 1280, height: 720 }, bounds: { x: 0, y: 0, width: 1920, height: 1080 } } }),
+    capture: async () => {
+      stats.captures++;
+      const pixels = frame;
+      const frameInfo = { image: { width: 1280, height: 720 }, bounds: { x: originX, y: 0, width: 1920, height: 1080 } };
+      if (opts.captureDelay) await new Promise((r) => setTimeout(r, opts.captureDelay));
+      const encode = () => { stats.encodes++; return { mediaType: 'image/jpeg' as const, base64: pixels }; };
+      return opts.lazy ? { fingerprint: pixels, imageForSend: encode, frame: frameInfo } : { image: encode(), frame: frameInfo };
+    },
     emit: (e) => liveEvents.push(e),
     platform: 'win32',
-    frameInterval: 20,
+    frameInterval: opts.frameInterval ?? 20,
+    captureTimeout: opts.captureTimeout,
   });
   cleanup = async () => {
     live.stop();
@@ -81,7 +98,7 @@ async function harness(settings: Partial<Settings>) {
     await new Promise((r) => server.close(r));
   };
   const input = (kind: string) => received.filter((m) => m.realtimeInput?.[kind] !== undefined).map((m) => m.realtimeInput[kind]);
-  return { live, agent, received, urls, chat, liveEvents, performed, current, input, push: (m: unknown) => socket!.send(JSON.stringify(m)), setFrame: (f: string) => (frame = f), drop: () => socket!.close() };
+  return { live, agent, received, urls, chat, liveEvents, performed, current, input, stats, frameTimes, push: (m: unknown) => socket!.send(JSON.stringify(m)), setFrame: (f: string) => (frame = f), setOrigin: (x: number) => (originX = x), movePointer: (x: number, y: number) => (pointer = { x, y }), drop: () => socket!.close() };
 }
 
 describe('live mode', () => {
@@ -206,6 +223,126 @@ describe('live mode', () => {
     await new Promise((r) => setTimeout(r, 80));
     expect(h.received.length).toBe(sent);
     expect(h.live.current).toBe('off');
+  });
+
+  it('skips JPEG work before encoding identical live frames but sends on pixel or monitor change', async () => {
+    const h = await harness({ screenAccess: true }, { lazy: true });
+    await h.live.start();
+    await until(() => h.stats.captures >= 6, 'six captures');
+    expect(h.stats.encodes).toBe(1);
+    expect(h.input('video')).toHaveLength(1);
+    h.setOrigin(1920);
+    await until(() => h.input('video').length === 2, 'different monitor');
+    expect(h.stats.encodes).toBe(2);
+    h.setFrame('FRAME2');
+    await until(() => h.input('video').length === 3, 'changed pixels');
+    expect(h.stats.encodes).toBe(3);
+  });
+
+  it('binds a delayed approval to the monitor observed when the action was requested', async () => {
+    const h = await harness({ screenAccess: true, actionsEnabled: true }, { lazy: true });
+    await h.live.start();
+    await until(() => h.input('video').length === 1, 'first frame');
+    h.push({ toolCall: { functionCalls: [{ id: 'old-monitor', name: 'click', args: { x: 500, y: 250 } }] } });
+    await until(() => h.chat.some((e) => e.type === 'approval-request'), 'approval');
+    const approval = h.chat.find((e) => e.type === 'approval-request')!;
+    h.setOrigin(1920);
+    h.setFrame('FRAME2');
+    await until(() => h.input('video').length === 2, 'second monitor frame');
+    h.agent.resolveApproval((approval as { id: string }).id, 'once');
+    await until(() => h.received.some((m) => m.toolResponse), 'tool response');
+    expect(h.performed).toHaveLength(1);
+    expect((h.performed[0] as { x: number }).x).toBeLessThan(1920);
+  });
+
+  it('cancels pending approvals immediately on interruption and allows the next request', async () => {
+    const h = await harness({ actionsEnabled: true });
+    await h.live.start();
+    h.push({ toolCall: { functionCalls: [{ id: 'cancel', name: 'type_text', args: { text: 'old' } }] } });
+    await until(() => h.chat.some((e) => e.type === 'approval-request'), 'old approval');
+    const first = h.chat.find((e) => e.type === 'approval-request') as { id: string };
+    h.push({ toolCallCancellation: { ids: ['cancel'] }, serverContent: { interrupted: true } });
+    await until(() => h.chat.some((e) => e.type === 'tool-update' && e.id === first.id && e.status === 'denied'), 'cancelled card');
+    h.agent.resolveApproval(first.id, 'once'); // a late click cannot execute the cancelled action
+    h.push({ toolCall: { functionCalls: [{ id: 'next', name: 'type_text', args: { text: 'new' } }] } });
+    await until(() => h.chat.filter((e) => e.type === 'approval-request').length === 2, 'new approval');
+    const next = h.chat.filter((e) => e.type === 'approval-request')[1] as { id: string };
+    h.agent.resolveApproval(next.id, 'once');
+    await until(() => h.received.some((m) => m.toolResponse), 'new response');
+    expect(h.performed).toEqual([{ type: 'type', text: 'new' }]);
+  });
+
+  it('stops pending approvals on disconnect and ignores late approvals after reconnect', async () => {
+    const h = await harness({ actionsEnabled: true });
+    await h.live.start();
+    h.push({ toolCall: { functionCalls: [{ id: 'before-drop', name: 'type_text', args: { text: 'old' } }] } });
+    await until(() => h.chat.some((e) => e.type === 'approval-request'), 'old approval');
+    const first = h.chat.find((e) => e.type === 'approval-request') as { id: string };
+    h.drop();
+    await until(() => h.chat.some((e) => e.type === 'tool-update' && e.id === first.id && e.status === 'denied'), 'cancelled card');
+    h.agent.resolveApproval(first.id, 'once');
+    await until(() => h.live.current === 'on' && h.received.filter((m) => m.setup).length === 2, 'reconnect');
+    h.push({ toolCall: { functionCalls: [{ id: 'after-drop', name: 'type_text', args: { text: 'new' } }] } });
+    await until(() => h.chat.filter((e) => e.type === 'approval-request').length === 2, 'second approval');
+    const next = h.chat.filter((e) => e.type === 'approval-request')[1] as { id: string };
+    h.agent.resolveApproval(next.id, 'once');
+    await until(() => h.received.some((m) => m.toolResponse), 'new response');
+    expect(h.performed).toEqual([{ type: 'type', text: 'new' }]);
+  });
+
+  it('sends a fresh post-action frame before reporting the action, respecting frame pacing', async () => {
+    const h = await harness({ screenAccess: true, actionsEnabled: true }, { frameInterval: 100, lazy: true });
+    await h.live.start();
+    await until(() => h.input('video').length === 1, 'first frame');
+    h.push({ toolCall: { functionCalls: [{ id: 'paced', name: 'click', args: { x: 500, y: 250 } }] } });
+    await until(() => h.chat.some((e) => e.type === 'approval-request'), 'approval');
+    h.setFrame('AFTER');
+    h.agent.resolveApproval((h.chat.find((e) => e.type === 'approval-request') as { id: string }).id, 'once');
+    await until(() => h.received.some((m) => m.toolResponse), 'tool response');
+    const responseIndex = h.received.findIndex((m) => m.toolResponse);
+    expect(h.received.slice(0, responseIndex).filter((m) => m.realtimeInput?.video).at(-1).realtimeInput.video.data).toBe('AFTER');
+    expect(h.frameTimes[1]! - h.frameTimes[0]!).toBeGreaterThanOrEqual(90);
+  });
+
+  it('does not send a captured frame if Screen is switched off before capture finishes', async () => {
+    const h = await harness({ screenAccess: true }, { captureDelay: 100 });
+    await h.live.start();
+    await until(() => h.stats.captures === 1, 'capture started');
+    h.current.screenAccess = false;
+    await new Promise((r) => setTimeout(r, 150));
+    expect(h.input('video')).toHaveLength(0);
+  });
+
+  it('bounds capture waits without accumulating concurrent native captures', async () => {
+    const h = await harness({ screenAccess: true }, { captureDelay: 150, captureTimeout: 25, frameInterval: 10 });
+    await h.live.start();
+    await until(() => h.stats.captures === 1, 'first capture');
+    await new Promise((r) => setTimeout(r, 70));
+    expect(h.stats.captures).toBe(1);
+    expect(h.input('video')).toHaveLength(0);
+    await until(() => h.stats.captures === 2, 'capture recovered');
+    expect(h.input('video')).toHaveLength(0);
+  });
+
+  it('latches the user mouse takeover across live tool batches until a new user request', async () => {
+    const h = await harness({ screenAccess: true, actionsEnabled: true });
+    h.agent.allowAllInThisChat();
+    await h.live.start();
+    await until(() => h.input('video').length === 1, 'first frame');
+    const call = (id: string) => h.push({ toolCall: { functionCalls: [{ id, name: 'click', args: { x: 500, y: 250 } }] } });
+    const responseCount = () => h.received.filter((m) => m.toolResponse).length;
+    call('first');
+    await until(() => responseCount() === 1, 'first response');
+    h.movePointer(120, 120);
+    call('takeover');
+    await until(() => responseCount() === 2, 'takeover response');
+    call('still-paused');
+    await until(() => responseCount() === 3, 'paused response');
+    expect(h.performed).toHaveLength(1);
+    h.live.text('continue');
+    call('resumed');
+    await until(() => responseCount() === 4, 'resumed response');
+    expect(h.performed).toHaveLength(2);
   });
 
   it('needs a Gemini key', async () => {

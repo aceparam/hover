@@ -305,6 +305,8 @@ export class Agent {
   private batchClick: { x: number; y: number } | undefined;
   /** Where Hover left the pointer, while no one else should have moved it. */
   private expectedCursor: { x: number; y: number } | undefined;
+  private liveExecuting = false;
+  private liveTakeover = false;
   /** A click refused because the screen around it had changed; repeating it is the model's confirmation. */
   private staleAt: { x: number; y: number } | undefined;
   private draft: Draft | null = null;
@@ -356,19 +358,34 @@ export class Agent {
   }
 
   /** Tells the agent which picture coordinates from the model refer to. */
-  setFrame(frame: ScreenFrame): void {
+  setFrame(frame: ScreenFrame | null, look?: Uint8Array, display?: number): void {
     this.lastFrame = frame;
-    // The listed controls described an earlier screenshot, not this frame: never check a click against them.
+    this.lastLook = look;
+    this.lastDisplay = display;
+    this.listFresh = Boolean(frame);
+    this.useElements = false;
+    this.staleAt = undefined;
+    this.deadClick = undefined;
+    // A live batch is bound to the frame sent to the model, never a later display.
     this.targets = [];
+  }
+
+  /** Only an actual new user request releases a live takeover hold. */
+  beginLiveRequest(): void {
+    this.expectedCursor = undefined;
+    this.liveTakeover = false;
   }
 
   /** Runs tool calls with the same checks and approvals as a normal turn, without the follow-up screenshot. */
   async runLiveTools(calls: ToolCall[], offered: ToolDef[], signal: AbortSignal): Promise<ToolResult[]> {
-    // Between spoken requests the user is free to use the pointer; only moving it during a run of actions stops them.
-    this.expectedCursor = undefined;
+    if (this.liveTakeover) return calls.map((c) => ({ id: c.id, name: c.name, text: 'Paused because the user took over the pointer. Wait for a new user request.', isError: true }));
+    // Retain the expected pointer across batches of the same utterance. Otherwise
+    // the next model call could undo the user's takeover between actions.
+    this.liveExecuting = true;
     try {
       return await this.runTools(calls, offered, false, signal);
     } finally {
+      this.liveExecuting = false;
       this.deps.actionsEnded?.();
     }
   }
@@ -391,6 +408,7 @@ export class Agent {
     this.allowAllThisChat = false;
     this.lastFrame = null;
     this.targets = [];
+    this.beginLiveRequest();
     this.deps.emit({ type: 'reset' });
   }
 
@@ -772,13 +790,26 @@ export class Agent {
       this.push({ kind: 'tool', id: itemId, name: tool.name, summary, status: needsApproval ? 'pending' : 'running' });
 
       if (needsApproval) {
-        this.deps.emit({ type: 'approval-request', id: itemId, summary });
         const asked = Date.now();
-        const decision = await new Promise<ApprovalDecision>((resolve) => this.approvals.set(itemId, resolve));
+        // Live interruption and connection loss have their own abort signals.
+        // Release the card immediately even if the user never clicks it.
+        const decision = await new Promise<ApprovalDecision>((resolve) => {
+          const finish = (value: ApprovalDecision): void => {
+            signal.removeEventListener('abort', cancelled);
+            this.approvals.delete(itemId);
+            resolve(value);
+          };
+          const cancelled = (): void => finish('deny');
+          this.approvals.set(itemId, finish);
+          signal.addEventListener('abort', cancelled, { once: true });
+          if (signal.aborted) cancelled();
+          else this.deps.emit({ type: 'approval-request', id: itemId, summary });
+        });
         this.deps.timing?.('approval', Date.now() - asked, tool.name);
         if (decision === 'deny' || signal.aborted) {
           this.setTool(itemId, 'denied');
           fail(signal.aborted ? CANCELLED : DECLINED);
+          batch.halted = SKIPPED;
           return;
         }
         if (decision === 'chat') this.allowAllThisChat = true;
@@ -791,6 +822,7 @@ export class Agent {
         this.setTool(itemId, 'error', 'Stopped: the pointer was moved');
         fail(batch.halted);
         this.expectedCursor = undefined;
+        if (this.liveExecuting) this.liveTakeover = true;
         this.push({ kind: 'error', id: crypto.randomUUID(), text: 'Paused: the pointer was moved while Hover was working, so it stopped. Send a message to carry on.' });
         this.abort?.abort();
         return;
@@ -842,7 +874,7 @@ export class Agent {
           }
           // Where the input went, when the system can tell us. A window title is outside text: kept short and labelled.
           const began = Date.now();
-          const target = ((await this.runAction(tool.name, input)) || '').replace(/\s+/g, ' ').trim().slice(0, 80);
+          const target = ((await this.runAction(tool.name, input, signal)) || '').replace(/\s+/g, ' ').trim().slice(0, 80);
           this.deps.timing?.('action', Date.now() - began, tool.name);
           batch.acted = batch.acted || tool.name !== 'wait';
           if (tool.name !== 'wait') this.listFresh = false;
@@ -1181,7 +1213,21 @@ export class Agent {
     return toDesktopPoint(this.lastFrame, input.x as number, input.y as number);
   }
 
-  private async runAction(name: string, input: ToolInput): Promise<string | void> {
+  private async runAction(name: string, input: ToolInput, signal: AbortSignal): Promise<string | void> {
+    const check = (): void => {
+      if (signal.aborted) throw new Error(CANCELLED);
+      if (!this.deps.getSettings().actionsEnabled && name !== 'wait') throw new Error('Act is off. Nothing was done.');
+      if (['click', 'click_element', 'drag', 'scroll'].includes(name) && !this.deps.getSettings().screenAccess) {
+        throw new Error('Screen is off. Nothing was clicked.');
+      }
+    };
+    // Recheck immediately before dispatch, including after asynchronous focus
+    // or screen validation. Never turn approval or a stale capture into authority.
+    const perform = (action: InputAction): Promise<string | void> => {
+      check();
+      return this.deps.perform(action);
+    };
+    check();
     switch (name) {
       case 'click': {
         const p = this.point(input);
@@ -1195,7 +1241,7 @@ export class Agent {
         this.lastClick = p;
         this.batchClick = p;
         this.expectedCursor = p;
-        return this.deps.perform({ type: 'click', ...p, button: input.button === 'right' ? 'right' : 'left', count: input.count === 2 ? 2 : 1 });
+        return perform({ type: 'click', ...p, button: input.button === 'right' ? 'right' : 'left', count: input.count === 2 ? 2 : 1 });
       }
       case 'drag': {
         const from = this.point(input);
@@ -1205,7 +1251,7 @@ export class Agent {
         this.lastClick = to;
         this.batchClick = to;
         this.expectedCursor = to;
-        return this.deps.perform({ type: 'drag', ...from, toX: to.x, toY: to.y });
+        return perform({ type: 'drag', ...from, toX: to.x, toY: to.y });
       }
       case 'click_element': {
         const target = this.targets[(input.id as number) - 1];
@@ -1218,18 +1264,18 @@ export class Agent {
         this.lastClick = p;
         this.batchClick = p;
         this.expectedCursor = p;
-        return this.deps.perform({ type: 'click', ...p, button: input.button === 'right' ? 'right' : 'left', count: input.count === 2 ? 2 : 1 });
+        return perform({ type: 'click', ...p, button: input.button === 'right' ? 'right' : 'left', count: input.count === 2 ? 2 : 1 });
       }
       case 'scroll': {
         const p = this.point(input);
         const amount = Math.min(Math.max(Math.round((input.amount as number | undefined) ?? 5), 1), 20);
         this.expectedCursor = p;
-        return this.deps.perform({ type: 'scroll', ...p, direction: input.direction as 'up' | 'down' | 'left' | 'right', amount });
+        return perform({ type: 'scroll', ...p, direction: input.direction as 'up' | 'down' | 'left' | 'right', amount });
       }
       case 'type_text':
-        return this.deps.perform({ type: 'type', text: input.text as string });
+        return perform({ type: 'type', text: input.text as string });
       case 'press_keys':
-        return this.deps.perform({ type: 'keys', combo: parseCombo(input.keys as string) });
+        return perform({ type: 'keys', combo: parseCombo(input.keys as string) });
       case 'open_url': {
         let url: URL;
         try {
@@ -1238,12 +1284,13 @@ export class Agent {
           throw new Error('That is not a valid URL.');
         }
         if (url.protocol !== 'https:' && url.protocol !== 'http:') throw new Error('Only http and https links can be opened.');
+        check();
         return void (await this.deps.openUrl(url.toString()));
       }
       case 'open_app': {
         const appName = (input.name as string).trim();
         if (!appName || appName.length > 80 || /[\\/\0\n\r]/.test(appName)) throw new Error('That is not a valid application name.');
-        return this.deps.perform({ type: 'openApp', name: appName });
+        return perform({ type: 'openApp', name: appName });
       }
       case 'wait':
         return void (await this.delay(Math.min(Math.max((input.seconds as number) * 1000, 200), 5000)));

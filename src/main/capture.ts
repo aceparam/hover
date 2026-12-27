@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { type BrowserWindow, desktopCapturer, nativeImage, screen, systemPreferences } from 'electron';
 import { activeWindowRect, captureRect } from './actions/drivers';
 import { type CaptureMethod, CapturePicker } from './capturePick';
@@ -218,6 +219,25 @@ function finish(g: Grab, options: { mark?: { x: number; y: number }; quality?: n
 
 export async function captureScreen(win: BrowserWindow | null, options: CaptureOptions = {}): Promise<Capture> {
   return finish(await grab(win, options), options);
+}
+
+/** Live mode: make the cheap visual fingerprint first and encode only frames actually sent.
+ * Keep the same display and dimensions; the closure encodes this exact grab, never a later capture.
+ * No screenshot is retained by the caller after the frame has been sent. */
+export async function captureLiveFrame(win: BrowserWindow | null, options: CaptureOptions = {}) {
+  const g = await grab(win, { ...options, look: true, keepWindow: true });
+  // Hash the full thumbnail, not the tiny greyscale look: a small changed
+  // control still deserves a new frame. No bitmap or digest leaves the app.
+  let fingerprint: string | undefined;
+  try { fingerprint = createHash('sha256').update(g.thumb.toBitmap()).digest('hex'); }
+  catch { /* Fall back to the existing exact JPEG comparison. */ }
+  return {
+    frame: { image: g.thumb.getSize(), bounds: g.bounds },
+    display: g.display,
+    look: g.look,
+    fingerprint,
+    imageForSend: (): ImageData => finish(g, options).image,
+  };
 }
 
 /** A quick look at a display: only the small grey copy, with the picture itself encoded later if it is wanted. */
