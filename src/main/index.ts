@@ -1,5 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
+import { MarkOverlay } from './marks';
+import { DoublePress } from './escStop';
 import { app, BrowserWindow, clipboard, ClipboardItem, desktopCapturer, dialog, globalShortcut, ipcMain, Menu, nativeImage, net, powerMonitor, safeStorage, screen, shell, systemPreferences, Tray } from 'electron';
 import { PROVIDERS, type ApprovalDecision, type AppState, type ChatEvent, type PermissionStatus, type ProviderId, type Settings } from '../shared/types';
 import { inputControlStatus, listElements, onFocusResult, perform, releaseKeyboard, shutDown, warmUp, type InputAction } from './actions/drivers';
@@ -32,6 +34,7 @@ let registry: ProviderRegistry;
 let oauth: OpenAIOAuth;
 let agent: Agent;
 let live: LiveSession;
+const marks = new MarkOverlay((index) => agent?.removeMark(index));
 /** End-to-end tests point live mode at a local stand-in for the service. */
 const LIVE_TEST_URL = E2E ? process.env.HOVER_E2E_LIVE_URL : undefined;
 const liveKey = (): string | undefined => (LIVE_TEST_URL ? 'test-key' : store.getApiKey('google'));
@@ -165,7 +168,31 @@ function registerHotkey(accelerator: string): boolean {
   } catch {
     hotkeyRegistered = false;
   }
+  // unregisterAll also dropped the stop key: put it back if Hover is working.
+  watchEscape(escapeWanted);
   return hotkeyRegistered;
+}
+
+// While Hover is acting in other apps, pressing Esc twice within a second stops it from anywhere.
+// The key is only taken during that time; a single press then does not reach the app in front.
+const escapePresses = new DoublePress();
+let escapeWanted = false;
+function watchEscape(on: boolean): void {
+  escapeWanted = on;
+  try {
+    if (on && !globalShortcut.isRegistered('Escape')) {
+      globalShortcut.register('Escape', () => {
+        if (!escapePresses.press(Date.now())) return;
+        diagnostics?.log('stop', { by: 'escape' });
+        live?.stop();
+        agent?.stop();
+      });
+    } else if (!on && globalShortcut.isRegistered('Escape')) {
+      globalShortcut.unregister('Escape');
+    }
+  } catch {
+    /* another app owns the key: the Stop button still works */
+  }
 }
 
 /** Saves settings and tells the window, for changes made outside it (the tray menu). */
@@ -217,6 +244,8 @@ function startRecording(): { ok: boolean; message?: string } {
   if (recording) return { ok: false, message: 'A recording is already running.' };
   recording = { startedAt: new Date() };
   win?.setContentProtection(false);
+  // A recording shows what the user sees, marks included.
+  marks.setProtected(false);
   diagnostics.log('recording', { state: 'started' });
   return { ok: true };
 }
@@ -224,6 +253,7 @@ function startRecording(): { ok: boolean; message?: string } {
 function endRecording(): void {
   recording = null;
   if (win && !win.isDestroyed()) win.setContentProtection(true);
+  marks.setProtected(true);
 }
 
 /** Saves the finished recording in Downloads. Only a WebM video is accepted. */
@@ -443,6 +473,7 @@ function updateTrayMenu(): void {
     Menu.buildFromTemplate([
       { label: 'Show Hover', click: showWindow },
       ...(update ? [{ label: `Download Hover ${update.version}`, click: () => void shell.openExternal(RELEASES_PAGE) }] : []),
+      ...(agent?.busy ? [{ label: 'Stop Hover', click: () => { live.stop(); agent.stop(); } }] : []),
       ...(isLive ? [{ label: 'Stop live mode', click: () => live.stop() }] : []),
       { label: 'Listening', type: 'checkbox', checked: listening, click: (item) => applySettings({ listening: item.checked }) },
       { label: 'New chat', click: () => (agent.newChat(), showWindow()) },
@@ -524,13 +555,17 @@ async function performAction(action: InputAction): Promise<string | void> {
   // Let clicks pass through Hover's own window if it happens to cover the target.
   const passthrough = (action.type === 'click' || action.type === 'scroll' || action.type === 'drag') && win !== null && !win.isDestroyed();
   if (passthrough) win!.setIgnoreMouseEvents(true);
+  const ownEscape = action.type === 'keys' && action.combo.key === 'escape' && globalShortcut.isRegistered('Escape');
   try {
     // An app Hover opens appears on the display Hover is on, where the user is looking (Windows).
     if (action.type === 'openApp' && process.platform === 'win32' && win && !win.isDestroyed()) {
       return await perform({ ...action, near: screen.dipToScreenRect(win, win.getBounds()) });
     }
+    // Hover's own Esc must reach the app, not Hover's stop key.
+    if (ownEscape) globalShortcut.unregister('Escape');
     return await perform(toDevice(action));
   } finally {
+    if (ownEscape) watchEscape(escapeWanted);
     if (passthrough && !win!.isDestroyed()) win!.setIgnoreMouseEvents(false);
   }
 }
@@ -594,6 +629,7 @@ function state(): AppState {
     connections: registry.status(),
     transcript: agent.getTranscript(),
     busy: agent.busy,
+    marks: marks.count,
     live: live.current,
     version: app.getVersion(),
     hotkeyRegistered,
@@ -705,6 +741,7 @@ function registerIpc(): void {
     else void agent.send(text);
   });
   handle('stop', () => { live.stop(); agent.stop(); });
+  handle('clearMarks', () => agent.clearMarks());
   handle('newChat', () => {
     agent.newChat();
     void live.restart(true);
@@ -827,6 +864,10 @@ if (!app.requestSingleInstanceLock()) {
       getProvider: (id) => registry.get(id),
       emit: (event) => {
         logChatEvent(event);
+        if (event.type === 'busy') {
+          watchEscape(event.busy && store.getSettings().actionsEnabled);
+          updateTrayMenu();
+        }
         if (win && !win.isDestroyed()) win.webContents.send('hover:chat', event);
         // An approval is waiting on the user: make sure they can see it.
         if (event.type === 'approval-request' && win) {
@@ -842,6 +883,7 @@ if (!app.requestSingleInstanceLock()) {
       releaseFocus,
       elements: screenTargets,
       cursor: () => screen.getCursorScreenPoint(),
+      showMarks: (list) => marks.show(list),
       paste: pasteText,
       timing: (what, ms, tool) => {
         diagnostics.log('timing', { what, ms, tool });
@@ -905,6 +947,7 @@ if (!app.requestSingleInstanceLock()) {
   });
   app.on('will-quit', () => {
     globalShortcut.unregisterAll();
+    marks.destroy();
     shutDown();
     live?.stop();
   });

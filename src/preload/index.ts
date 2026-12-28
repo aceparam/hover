@@ -20,6 +20,7 @@ const api: HoverApi = {
   send: invoke('send'),
   prepare: invoke('prepare'),
   stop: invoke('stop'),
+  clearMarks: invoke('clearMarks'),
   newChat: invoke('newChat'),
   resolveApproval: invoke('resolveApproval'),
   getPermissions: invoke('getPermissions'),

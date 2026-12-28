@@ -94,6 +94,19 @@ class FakeSession implements ChatSession {
       await say(this.results?.map((r) => (r.isError ? `Failed: ${r.text}` : r.text)).join(' ') ?? '');
       return { stop: 'end', toolCalls: [] };
     }
+    // Shows where something is without touching it.
+    if (this.lastUser === 'where is the green square?' && opts.tools.some((t) => t.name === 'point_out')) {
+      if (this.phase++ === 0) {
+        const spot = this.image ? findGreen(this.image) : null;
+        if (!spot) {
+          await say('I cannot see a green square in the screenshot.');
+          return { stop: 'end', toolCalls: [] };
+        }
+        return { stop: 'tools', toolCalls: [{ id: 'm1', name: 'point_out', input: { x: spot.x, y: spot.y, shape: 'circle', size: 40, text: 'The green square' } }] };
+      }
+      await say(this.results?.some((r) => r.isError) ? `Not done: ${this.results.map((r) => r.text).join(' ')}` : 'Marked it.');
+      return { stop: 'end', toolCalls: [] };
+    }
     // Looks closer first: finds the target on the whole screen, asks for the enlarged view, and aims on that.
     if (this.lastUser === 'zoom in and click the green square' && opts.tools.some((t) => t.name === 'zoom')) {
       const phase = this.phase++;

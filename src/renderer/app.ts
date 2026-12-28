@@ -4,7 +4,7 @@ import { LiveAudio } from './live-audio';
 import { ScreenRecorder } from './recorder';
 import { stripWakeWord } from './speech-segmenter';
 import { Voice, type VoiceState } from './voice';
-import { PROVIDERS, type HoverApi, type AppState, type LiveEvent, type ChatEvent, type ConnectionStatus, type ModelInfo, type PermissionStatus, type ProviderId, type TranscriptItem } from '../shared/types';
+import { MAX_INSTRUCTIONS, PROVIDERS, type HoverApi, type AppState, type LiveEvent, type ChatEvent, type ConnectionStatus, type ModelInfo, type PermissionStatus, type ProviderId, type TranscriptItem } from '../shared/types';
 
 declare global {
   interface Window {
@@ -465,6 +465,7 @@ function renderComposer(bar: boolean): HTMLElement {
         // In the bar, Live sits in the More menu until it is on.
         bar && !liveActive() && state.live !== 'connecting' ? null : toggle('toggle-live', state.live === 'connecting' ? 'Connecting…' : 'Live', liveActive() ? 'Live: Gemini hears your microphone and sees your screen continuously. Click to stop.' : 'Go live with Gemini: it hears you and sees your screen continuously, and answers in text. Audio and screen are streamed to Google while this is on.', liveActive(), 'live', () => setLive(!liveActive())),
         liveActive() ? null : toggle('toggle-listen', LISTEN_TEXT[voiceState], 'Talk instead of typing. Hover keeps listening and sends what you say; speech is turned into text on this computer.', voiceState !== 'off' && voiceState !== 'error', 'mic', () => setListening(!state.settings.listening)),
+        state.marks > 0 ? h('button', { class: 'toggle', id: 'clear-marks', title: 'Remove what Hover drew on your screen', onClick: () => void api.clearMarks() }, 'Clear marks') : null,
         h('div', { class: 'spacer' }),
         sendBtn,
         bar ? h('button', { class: 'icon-btn', id: 'more-btn', title: 'More: Live, new chat, settings, full window', 'aria-label': 'More', 'aria-expanded': String(barMoreOpen), onClick: () => ((barMoreOpen = !barMoreOpen), render()) }, icon('more')) : null,
@@ -977,6 +978,35 @@ function renderSettings(): HTMLElement {
     h(
       'div',
       { class: 'card' },
+      h('div', { class: 'card-head' }, h('strong', {}, 'Action speed')),
+      h(
+        'div',
+        { class: 'row' },
+        (() => {
+          const select = h('select', { id: 'action-speed', onChange: () => void setSetting({ actionSpeed: select.value as AppState['settings']['actionSpeed'] }) }) as HTMLSelectElement;
+          select.append(h('option', { value: 'deliberate' }, 'Deliberate'), h('option', { value: 'balanced' }, 'Balanced'), h('option', { value: 'fast' }, 'Fast'));
+          select.value = s.actionSpeed;
+          return select;
+        })(),
+      ),
+      h('p', {}, 'Deliberate pauses before each click or key press, so you can follow along and stop it. Fast waits less for the screen after each action, which can miss a slow app. While Hover is acting, pressing Esc twice within a second stops it from any app.'),
+    ),
+    h(
+      'div',
+      { class: 'card' },
+      h('div', { class: 'card-head' }, h('strong', {}, 'Custom instructions')),
+      (() => {
+        const box = h('textarea', { id: 'instructions', rows: '3', maxlength: String(MAX_INSTRUCTIONS), placeholder: 'For example: Use Outlook for email. Save downloads in Documents. Answer in Hindi.' }) as HTMLTextAreaElement;
+        box.value = s.instructions;
+        // Saved as it is typed, without redrawing the page under the caret.
+        box.addEventListener('input', () => void api.updateSettings({ instructions: box.value }).then((saved) => (state.settings = saved)));
+        return box;
+      })(),
+      h('p', {}, 'Preferences Hover follows in every chat. They are sent to your model with each request. They cannot turn on Screen or Act, or skip an approval.'),
+    ),
+    h(
+      'div',
+      { class: 'card' },
       h('div', { class: 'card-head' }, h('strong', {}, 'Show / hide shortcut'), state.hotkeyRegistered ? null : h('span', { class: 'badge warn' }, 'In use by another app')),
       h(
         'div',
@@ -1131,11 +1161,16 @@ function scheduleAssistantRender(id: string): void {
 function onChatEvent(e: ChatEvent): void {
   switch (e.type) {
     case 'reset':
+      state.marks = 0;
       barHiddenUpTo = 0;
       state.transcript = [];
       state.busy = false;
       render();
       inputEl?.focus();
+      return;
+    case 'marks':
+      state.marks = e.count;
+      if (view === 'chat') render();
       return;
     case 'busy':
       state.busy = e.busy;
@@ -1181,6 +1216,12 @@ function onChatEvent(e: ChatEvent): void {
 }
 
 document.addEventListener('keydown', (e) => {
+  // Ctrl+D (Cmd+D on a Mac) switches between talking and typing.
+  if (e.key.toLowerCase() === 'd' && (e.ctrlKey || e.metaKey) && !e.altKey && !e.shiftKey && view === 'chat') {
+    e.preventDefault();
+    document.getElementById('toggle-listen')?.click();
+    return;
+  }
   if (e.key !== 'Escape') return;
   if (menuOpen) {
     menuOpen = false;

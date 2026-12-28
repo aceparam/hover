@@ -28,6 +28,8 @@ With **Screen** and **Act** switched on, ask for an outcome and approve the step
 - "Turn on dark mode"
 - "What does this error mean, and fix it" (with the error on screen)
 
+With only **Screen** on, ask it to show you: "Where do I turn on dark mode?" Hover draws an arrow or a circle on your screen, with a note, and changes nothing.
+
 Or just talk: turn on **Listen** and say it. Speech is turned into text on your computer.
 
 ## Quick start
@@ -113,7 +115,11 @@ API keys are billed per use by the provider, separately from any chat subscripti
 - **Self-test (Windows):** under More, or in Settings, **Self-test** asks Hover to do five everyday jobs in a folder of its own (save a Notepad file, rename a file and make a folder in File Explorer, a sum in Calculator, read the display scale in Settings) and checks each one. Every action still asks first, unless you choose Allow all in this chat. A report goes to Downloads: pass or fail for each job and why, model replies, screenshots, actions and settling with their times, missed clicks and other problems by kind. It never holds messages, replies, typed text or screenshots. Stop ends the test.
 - **Recording a demo:** **Record screen** under More records the display Hover is on until you choose Stop recording, and saves a WebM video in Downloads. **Run demo** (Windows) does the same around a short built-in demo: Hover writes a shopping list in Notepad and saves it in a folder of its own; the recording stops by itself when Hover has finished. While recording, Hover's own window is left in the picture (it is normally kept out of screenshots and screen shares), so the model can see it too. Nothing is recorded unless you start it, and the video stays on your computer.
 - **Test mode (Windows):** in Settings, off until you turn it on. When the PC has had no mouse or keyboard input for 10 minutes, Hover runs the self-test by itself, at most 4 times a day and 2 hours apart, and acts without asking during it, as with Allow all in this chat. Moving the mouse stops it. Each run uses your model like any request. Reports go to a folder you choose (by default Hover test reports in Documents); Hover sends them nowhere.
-- `Enter` sends, `Shift+Enter` adds a line, `Esc` hides Hover.
+- **Show me, don't do it:** with Screen on, ask where something is or how to do something yourself. Hover marks it on your screen with an arrow, circle or box and a short note. It can also put a note alone on the screen, in a colour you ask for. The marks go when you send the next message, press **Clear marks**, close one with its X (Windows and macOS), or Hover starts acting.
+- **Custom instructions:** in Settings, write preferences Hover should always follow ("Use Outlook for email", "Answer in Hindi"). They cannot switch on Screen or Act or skip an approval.
+- **Action speed:** in Settings, **Deliberate** pauses before each click or key press so you can follow along, **Balanced** is the default, **Fast** waits less for the screen after each action.
+- **Stopping:** the Stop button, **Stop Hover** in the tray menu, moving the mouse, or pressing `Esc` twice within a second from any app while Hover is acting.
+- `Enter` sends, `Shift+Enter` adds a line, `Esc` hides Hover, `Ctrl+D` (`Cmd+D` on a Mac) switches between talking and typing.
 - The model button in the header switches model at any time. Switching between providers mid-chat carries the conversation over as text.
 - With Screen on, "this", "here" and "that error" refer to what is on your screen.
 - With Screen and Act on, ask for an outcome ("rename this file to notes.md", "reply to this email saying I'll be late") and approve the steps.
