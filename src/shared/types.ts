@@ -54,11 +54,16 @@ export interface Settings {
   testMode: boolean;
   /** Where test mode saves its reports. Empty: "Hover test reports" in Documents. */
   testReportFolder: string;
+  /** Standing preferences the user wrote for the model ("Use Outlook for email"). Sent with every request. */
+  instructions: string;
   /** Show Hover as a small bar at the top of the screen instead of the full panel. */
   compact: boolean;
   /** Show the getting-started steps on the empty chat. */
   showGuide: boolean;
 }
+
+/** Longest custom instructions kept. */
+export const MAX_INSTRUCTIONS = 2000;
 
 export const DEFAULT_SETTINGS: Settings = {
   model: null,
@@ -76,6 +81,7 @@ export const DEFAULT_SETTINGS: Settings = {
   diagnostics: false,
   testMode: false,
   testReportFolder: '',
+  instructions: '',
   showGuide: true,
   compact: true,
 };
@@ -95,6 +101,8 @@ export type ChatEvent =
   | { type: 'tool-update'; id: string; status: Extract<TranscriptItem, { kind: 'tool' }>['status']; detail?: string }
   | { type: 'approval-request'; id: string; summary: string }
   | { type: 'busy'; busy: boolean }
+  /** How many marks Hover has drawn over the screen. */
+  | { type: 'marks'; count: number }
   | { type: 'reset' };
 
 /** Live mode: microphone and screen streamed to Gemini's Live API. */
@@ -118,6 +126,8 @@ export interface AppState {
   connections: ConnectionStatus[];
   transcript: TranscriptItem[];
   busy: boolean;
+  /** How many marks Hover has drawn over the screen. */
+  marks: number;
   live: LiveState;
   version: string;
   /** False when another app already owns the configured hotkey. */
@@ -148,6 +158,8 @@ export interface HoverApi {
   /** Gives the model a head start on a request the user has probably just finished saying. */
   prepare(text: string): Promise<void>;
   stop(): Promise<void>;
+  /** Removes the marks Hover drew over the screen. */
+  clearMarks(): Promise<void>;
   newChat(): Promise<void>;
   resolveApproval(id: string, decision: ApprovalDecision): Promise<void>;
   getPermissions(): Promise<PermissionStatus>;

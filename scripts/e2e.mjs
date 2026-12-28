@@ -238,6 +238,40 @@ app.whenReady().then(() => {
       try {
         await waitFor(() => fs.existsSync(`${report}.ready`), 'the click target to open');
         await new Promise((r) => setTimeout(r, 800));
+        // Showing instead of doing: with Screen on and Act off, the stand-in model marks the square on the screen.
+        await page.evaluate(() => window.hover.updateSettings({ screenAccess: true, actionsEnabled: false }));
+        await send('where is the green square?');
+        await lastAssistant().filter({ hasText: /Marked it\.|cannot see|Not done/ }).waitFor({ timeout: 60_000 });
+        assert.match(await lastAssistant().innerText(), /Marked it\./);
+        const overlay = () =>
+          app.evaluate(async ({ BrowserWindow }) => {
+            const w = BrowserWindow.getAllWindows().find((x) => x.webContents.getURL().endsWith('overlay.html'));
+            if (!w) return null;
+            const drawn = await w.webContents.executeJavaScript(
+              `(() => { const c = document.querySelector('circle.mark'); const n = document.querySelector('.note'); return { count: document.body.dataset.marks, cx: c && Number(c.getAttribute('cx')), cy: c && Number(c.getAttribute('cy')), r: c && Number(c.getAttribute('r')), note: n && n.textContent }; })()`,
+            );
+            return { visible: w.isVisible(), focused: w.isFocused(), bounds: w.getBounds(), drawn };
+          });
+        let shownMark = await overlay();
+        for (let i = 0; i < 30 && !(shownMark?.visible && shownMark.drawn.count === '1'); i++) {
+          await new Promise((r) => setTimeout(r, 100));
+          shownMark = await overlay();
+        }
+        assert.ok(shownMark?.visible && shownMark.drawn.count === '1', `one mark should be on screen: ${JSON.stringify(shownMark)}`);
+        assert.equal(shownMark.drawn.note, 'The green square');
+        assert.equal(shownMark.focused, false, 'the marks never take the keyboard');
+        // The square's centre is at (134, 234) on the desktop: its window is at (43, 157) and the square at (77, 63), 28 wide.
+        const offX = shownMark.bounds.x + shownMark.drawn.cx - 134;
+        const offY = shownMark.bounds.y + shownMark.drawn.cy - 234;
+        assert.ok(Math.abs(offX) <= 4 && Math.abs(offY) <= 4, `the mark is ${offX},${offY} points from the centre of the square`);
+        assert.ok(!fs.existsSync(report), 'marking does not click');
+        assert.equal(await page.locator('.approve').count(), 0, 'marking asks for no approval');
+        await page.click('#clear-marks');
+        for (let i = 0; i < 30 && (await overlay())?.visible; i++) await new Promise((r) => setTimeout(r, 100));
+        assert.equal((await overlay())?.visible, false, 'Clear marks removes them');
+        assert.equal(await page.locator('#clear-marks').count(), 0);
+        step(`asked where something is, Hover circles it on the screen ${Math.max(Math.abs(offX), Math.abs(offY))} points from its centre with a note, without clicking or asking, and Clear marks removes it`);
+        await page.evaluate(() => window.hover.updateSettings({ screenAccess: true, actionsEnabled: true }));
         await send('click the green square');
         await lastAssistant().filter({ hasText: /Clicked it\.|cannot see|Not done/ }).waitFor({ timeout: 60_000 });
         const said = await lastAssistant().innerText();
@@ -356,7 +390,7 @@ $p = 0; [void][W.F]::GetWindowThreadProcessId([W.F]::GetForegroundWindow(), [ref
       console.log(`front app before Hover takes the keyboard: ${JSON.stringify(await frontApp())}`);
       // Give Hover the keyboard for real, as when the user clicks into it to type a request.
       const focused = await app.evaluate(async ({ BrowserWindow }) => {
-        const w = BrowserWindow.getAllWindows()[0];
+        const w = BrowserWindow.getAllWindows().find((x) => x.webContents.getURL().endsWith('index.html'));
         w.show();
         w.focus();
         await new Promise((r) => setTimeout(r, 500));
@@ -385,7 +419,7 @@ $p = 0; [void][W.F]::GetWindowThreadProcessId([W.F]::GetForegroundWindow(), [ref
       for (let i = 0; i < 10 && !content.includes(text); i++) content = await readNotepad();
       assert.ok(content.includes(text), `Notepad should contain the typed text, it contains: ${JSON.stringify(content)}`);
       const after = await app.evaluate(({ BrowserWindow }) => {
-        const w = BrowserWindow.getAllWindows()[0];
+        const w = BrowserWindow.getAllWindows().find((x) => x.webContents.getURL().endsWith('index.html'));
         return { focusable: w.isFocusable(), focused: w.isFocused() };
       });
       assert.equal(after.focusable, true, 'Hover accepts the keyboard again once the actions are over');
@@ -504,6 +538,15 @@ $p = 0; [void][W.F]::GetWindowThreadProcessId([W.F]::GetForegroundWindow(), [ref
   await shot('4-settings');
   step('settings show providers and permissions');
 
+  // Custom instructions are saved as typed and reach the model with the next request.
+  await page.fill('#instructions', 'Always answer in one word.');
+  await waitFor(async () => (await page.evaluate(() => window.hover.getState())).settings.instructions === 'Always answer in one word.', 'the instructions to be saved');
+  assert.equal(await page.inputValue('#instructions'), 'Always answer in one word.', 'typing is not interrupted by saving');
+  await page.evaluate(() => window.hover.updateSettings({ instructions: 'x'.repeat(5000) }));
+  assert.equal((await page.evaluate(() => window.hover.getState())).settings.instructions.length, 2000, 'instructions are cut at 2000 characters');
+  await page.evaluate(() => window.hover.updateSettings({ instructions: '' }));
+  step('custom instructions are saved as typed and kept to 2000 characters');
+
   // A newer release is "found" (the test names it; nothing is fetched): the notice shows, and can be switched off.
   assert.equal(await page.locator('#update-link').count(), 0);
   await app.evaluate(() => void (process.env.HOVER_E2E_LATEST = 'v99.0.0'));
@@ -555,7 +598,7 @@ $p = 0; [void][W.F]::GetWindowThreadProcessId([W.F]::GetForegroundWindow(), [ref
   // The compact bar: a small strip centred at the top of the screen that grows only to show a reply.
   const geometry = () =>
     app.evaluate(({ BrowserWindow, screen }) => {
-      const w = BrowserWindow.getAllWindows()[0];
+      const w = BrowserWindow.getAllWindows().find((x) => x.webContents.getURL().endsWith('index.html'));
       return { win: w.getBounds(), area: screen.getDisplayMatching(w.getBounds()).workArea };
     });
   const panel = await geometry();

@@ -1,6 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import { DEFAULT_SETTINGS, type ProviderId, type Settings } from '../shared/types';
+import { DEFAULT_SETTINGS, MAX_INSTRUCTIONS, type ProviderId, type Settings } from '../shared/types';
 
 /** OAuth credentials from Sign in with ChatGPT. One record per registered client + account. */
 export interface OpenAIOAuthRecord {
@@ -85,6 +85,7 @@ export class Store {
     for (const key of Object.keys(DEFAULT_SETTINGS) as (keyof Settings)[]) {
       if (key in patch && patch[key] !== undefined) (clean as Record<string, unknown>)[key] = patch[key];
     }
+    if ('instructions' in clean) clean.instructions = typeof clean.instructions === 'string' ? clean.instructions.slice(0, MAX_INSTRUCTIONS) : '';
     this.settings = { ...this.settings, ...clean };
     writeAtomic(path.join(this.dir, 'settings.json'), JSON.stringify(this.settings, null, 2));
     return this.getSettings();

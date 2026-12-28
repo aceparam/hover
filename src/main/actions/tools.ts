@@ -49,6 +49,28 @@ export const TOOLS: ToolDef[] = [
     parameters: obj({ ...xy }, ['x', 'y']),
   },
   {
+    name: 'point_out',
+    group: 'screen',
+    needsCoordinates: true,
+    description:
+      'Draw a mark on the user\'s screen at a point on the most recent screenshot, to show them where something is: an arrow to it, or a circle or box around it, with an optional short note beside it. Nothing is clicked or changed. Use it when the user asks where something is or how to do something themselves, and to label what you are explaining. Call it once per thing to show; the marks stay until the next request or until you call clear_marks.',
+    parameters: obj(
+      {
+        ...xy,
+        shape: { type: 'string', enum: ['arrow', 'circle', 'box'], description: 'Default arrow. Use circle or box to go around a control or an area.' },
+        size: { type: 'integer', description: 'For circle and box: half its width in screenshot pixels, so that it goes around the thing. Default 28.' },
+        text: { type: 'string', description: 'Optional note shown beside the mark, a few words (for example "Click here first"). At most 140 characters.' },
+      },
+      ['x', 'y'],
+    ),
+  },
+  {
+    name: 'clear_marks',
+    group: 'screen',
+    description: 'Remove every mark drawn with point_out from the screen.',
+    parameters: obj({}, []),
+  },
+  {
     name: 'click',
     group: 'action',
     needsCoordinates: true,
@@ -201,6 +223,10 @@ export function summarize(name: string, input: ToolInput): string {
       return typeof input.display === 'number' ? `Look at display ${input.display}` : 'Look at the screen';
     case 'zoom':
       return `Look closer at (${input.x}, ${input.y})`;
+    case 'point_out':
+      return input.text ? `Point out “${clip(input.text)}”` : `Point at (${input.x}, ${input.y})`;
+    case 'clear_marks':
+      return 'Clear the marks';
     case 'click': {
       // The name is the model's own statement of what it is aiming for, not something Hover has confirmed: worded to say so.
       const target = typeof input.target === 'string' && input.target.trim() ? `, aiming for “${clip(input.target.trim(), 40)}”` : '';

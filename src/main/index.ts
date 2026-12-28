@@ -1,5 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
+import { MarkOverlay } from './marks';
 import { app, BrowserWindow, clipboard, ClipboardItem, desktopCapturer, dialog, globalShortcut, ipcMain, Menu, nativeImage, net, powerMonitor, safeStorage, screen, shell, systemPreferences, Tray } from 'electron';
 import { PROVIDERS, type ApprovalDecision, type AppState, type ChatEvent, type PermissionStatus, type ProviderId, type Settings } from '../shared/types';
 import { inputControlStatus, listElements, onFocusResult, perform, releaseKeyboard, shutDown, warmUp, type InputAction } from './actions/drivers';
@@ -32,6 +33,7 @@ let registry: ProviderRegistry;
 let oauth: OpenAIOAuth;
 let agent: Agent;
 let live: LiveSession;
+const marks = new MarkOverlay();
 /** End-to-end tests point live mode at a local stand-in for the service. */
 const LIVE_TEST_URL = E2E ? process.env.HOVER_E2E_LIVE_URL : undefined;
 const liveKey = (): string | undefined => (LIVE_TEST_URL ? 'test-key' : store.getApiKey('google'));
@@ -217,6 +219,8 @@ function startRecording(): { ok: boolean; message?: string } {
   if (recording) return { ok: false, message: 'A recording is already running.' };
   recording = { startedAt: new Date() };
   win?.setContentProtection(false);
+  // A recording shows what the user sees, marks included.
+  marks.setProtected(false);
   diagnostics.log('recording', { state: 'started' });
   return { ok: true };
 }
@@ -224,6 +228,7 @@ function startRecording(): { ok: boolean; message?: string } {
 function endRecording(): void {
   recording = null;
   if (win && !win.isDestroyed()) win.setContentProtection(true);
+  marks.setProtected(true);
 }
 
 /** Saves the finished recording in Downloads. Only a WebM video is accepted. */
@@ -594,6 +599,7 @@ function state(): AppState {
     connections: registry.status(),
     transcript: agent.getTranscript(),
     busy: agent.busy,
+    marks: marks.count,
     live: live.current,
     version: app.getVersion(),
     hotkeyRegistered,
@@ -705,6 +711,7 @@ function registerIpc(): void {
     else void agent.send(text);
   });
   handle('stop', () => { live.stop(); agent.stop(); });
+  handle('clearMarks', () => agent.clearMarks());
   handle('newChat', () => {
     agent.newChat();
     void live.restart(true);
@@ -842,6 +849,7 @@ if (!app.requestSingleInstanceLock()) {
       releaseFocus,
       elements: screenTargets,
       cursor: () => screen.getCursorScreenPoint(),
+      showMarks: (list) => marks.show(list),
       paste: pasteText,
       timing: (what, ms, tool) => {
         diagnostics.log('timing', { what, ms, tool });
@@ -905,6 +913,7 @@ if (!app.requestSingleInstanceLock()) {
   });
   app.on('will-quit', () => {
     globalShortcut.unregisterAll();
+    marks.destroy();
     shutDown();
     live?.stop();
   });

@@ -63,7 +63,7 @@ describe('tools', () => {
   const tool = (name: string) => TOOLS.find((t) => t.name === name)!;
   it('offers nothing unless the user turned features on', () => {
     expect(availableTools({ screen: false, actions: false })).toEqual([]);
-    expect(availableTools({ screen: true, actions: false }).map((t) => t.name)).toEqual(['take_screenshot', 'wait_for_change']);
+    expect(availableTools({ screen: true, actions: false }).map((t) => t.name)).toEqual(['take_screenshot', 'wait_for_change', 'point_out', 'clear_marks']);
   });
   it('withholds coordinate tools when the model cannot see the screen', () => {
     const names = availableTools({ screen: false, actions: true }).map((t) => t.name);
