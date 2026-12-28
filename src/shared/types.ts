@@ -1,11 +1,12 @@
 // Types shared between the main process, the preload bridge and the renderer.
 
-export type ProviderId = 'anthropic' | 'openai' | 'google';
+export type ProviderId = 'anthropic' | 'openai' | 'google' | 'custom';
 
 export const PROVIDERS: Record<ProviderId, { name: string; modelsName: string; keyUrl: string }> = {
   anthropic: { name: 'Anthropic', modelsName: 'Claude', keyUrl: 'https://platform.claude.com/settings/keys' },
   openai: { name: 'OpenAI', modelsName: 'GPT', keyUrl: 'https://platform.openai.com/api-keys' },
   google: { name: 'Google', modelsName: 'Gemini', keyUrl: 'https://aistudio.google.com/apikey' },
+  custom: { name: 'your own server', modelsName: 'Other models', keyUrl: 'https://ollama.com/download' },
 };
 
 export interface ModelInfo {
@@ -54,6 +55,16 @@ export interface Settings {
   testMode: boolean;
   /** Where test mode saves its reports. Empty: "Hover test reports" in Documents. */
   testReportFolder: string;
+  /** Address of an OpenAI-compatible server (Ollama, LM Studio, OpenRouter…), e.g. http://localhost:11434/v1. Empty: none. */
+  customUrl: string;
+  /** List the steps Hover would take without doing any of them. Off by default. */
+  dryRun: boolean;
+  /** Read replies aloud with the system's own voice. Off by default. */
+  speak: boolean;
+  /** Show a ring on screen where Hover has just clicked. */
+  showClicks: boolean;
+  /** Requests the user saved to run again. */
+  saved: { name: string; text: string }[];
   /** How quickly Hover acts: deliberate pauses before each action, fast waits less for the screen afterwards. */
   actionSpeed: 'deliberate' | 'balanced' | 'fast';
   /** Standing preferences the user wrote for the model ("Use Outlook for email"). Sent with every request. */
@@ -66,6 +77,8 @@ export interface Settings {
 
 /** Longest custom instructions kept. */
 export const MAX_INSTRUCTIONS = 2000;
+/** Most saved requests kept. */
+export const MAX_SAVED = 30;
 
 export const DEFAULT_SETTINGS: Settings = {
   model: null,
@@ -85,6 +98,11 @@ export const DEFAULT_SETTINGS: Settings = {
   testReportFolder: '',
   instructions: '',
   actionSpeed: 'balanced',
+  dryRun: false,
+  speak: false,
+  showClicks: false,
+  saved: [],
+  customUrl: '',
   showGuide: true,
   compact: true,
 };
@@ -154,6 +172,8 @@ export interface HoverApi {
   updateSettings(patch: Partial<Settings>): Promise<Settings>;
   listModels(provider: ProviderId): Promise<{ models: ModelInfo[]; error?: string }>;
   setApiKey(provider: ProviderId, key: string): Promise<{ ok: boolean; error?: string; connections: ConnectionStatus[] }>;
+  /** Connects an OpenAI-compatible server by its address; the key may be empty for a local one. */
+  setCustomServer(url: string, key: string): Promise<{ ok: boolean; error?: string; connections: ConnectionStatus[] }>;
   signInOpenAI(): Promise<{ ok: boolean; error?: string; connections: ConnectionStatus[] }>;
   cancelSignIn(): Promise<void>;
   disconnect(provider: ProviderId): Promise<{ connections: ConnectionStatus[]; note?: string }>;

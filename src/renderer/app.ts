@@ -476,6 +476,7 @@ function renderComposer(bar: boolean): HTMLElement {
         return note;
       })(),
       liveError ? h('div', { class: 'voice-note', id: 'live-note' }, liveError) : null,
+      s.dryRun && s.actionsEnabled ? h('div', { class: 'voice-note', id: 'dry-run-note' }, 'Dry run: Hover lists the steps and does none of them. Turn it off in Settings.') : null,
       screenRecorder.active ? h('div', { class: 'voice-note recording', id: 'recording-note' }, demoRunning ? 'Recording the demo. It stops by itself when Hover has finished.' : 'Recording the screen. Stop it under More.') : null,
       selfTestNote ? h('div', { class: 'voice-note', id: 'self-test-note' }, selfTestNote) : null,
     ),
@@ -552,17 +553,20 @@ const voice = new Voice({
     updateListenPill();
   },
   onPartial: (text) => {
+    if (hoverIsSpeaking()) return;
     if (!state.settings.wakeWord || stripWakeWord(text) !== null) showHeard(text);
   },
   onDraft: (text) => {
     // They paused: probably the whole request. Let the model start on it; if they carry on, it is dropped.
     const request = spokenRequest(text);
+    if (hoverIsSpeaking()) return;
     if (!request || state.busy || !state.settings.model || liveActive()) return;
     if (/^(stop|cancel|wait|quiet|never ?mind)[.!]?$/i.test(request)) return;
     void api.prepare(request);
   },
   onTranscript: (text) => {
     showHeard('');
+    if (hoverIsSpeaking()) return;
     let request: string | null = text;
     if (state.settings.wakeWord) request = stripWakeWord(text);
     if (!request) return;
@@ -579,6 +583,43 @@ const voice = new Voice({
     flushSpoken();
   },
 });
+
+/** Reading replies aloud, with the system's own voices. */
+let spokenReply = '';
+let quietUntil = 0;
+/** True while Hover is talking, and for a moment after: what the microphone hears then is Hover itself. */
+function hoverIsSpeaking(): boolean {
+  return (typeof speechSynthesis !== 'undefined' && speechSynthesis.speaking) || Date.now() < quietUntil;
+}
+function hush(): void {
+  if (typeof speechSynthesis !== 'undefined' && speechSynthesis.speaking) {
+    speechSynthesis.cancel();
+    quietUntil = Date.now() + 500;
+  }
+}
+/** What is read aloud: the reply without markdown marks, code blocks or links, and not endlessly long. */
+function speakable(text: string): string {
+  return text
+    .replace(/```[\s\S]*?```/g, ' ')
+    .replace(/\[([^\]]*)\]\([^)]*\)/g, '$1')
+    .replace(/https?:\/\/\S+/g, ' ')
+    .replace(/[*_`#>|]/g, '')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, 700);
+}
+function speakReply(): void {
+  if (!state.settings.speak || typeof speechSynthesis === 'undefined' || liveActive()) return;
+  const last = [...state.transcript].reverse().find((i) => i.kind === 'assistant' || i.kind === 'user');
+  if (!last || last.kind !== 'assistant' || last.id === spokenReply) return;
+  spokenReply = last.id;
+  const text = speakable(last.text);
+  if (!text) return;
+  const utterance = new SpeechSynthesisUtterance(text);
+  utterance.lang = state.settings.voiceLanguage || 'en';
+  utterance.onend = utterance.onerror = () => (quietUntil = Date.now() + 500);
+  speechSynthesis.speak(utterance);
+}
 
 function flushSpoken(): void {
   if (state.busy || spoken.length === 0) return;
@@ -706,7 +747,7 @@ function menuList(): HTMLElement {
   const q = menuFilter.trim().toLowerCase();
   for (const c of connected()) {
     const meta = PROVIDERS[c.provider];
-    list.append(h('div', { class: 'menu-group' }, `${meta.modelsName} · ${c.method === 'oauth' ? 'ChatGPT plan' : 'API key'}`));
+    list.append(h('div', { class: 'menu-group' }, `${meta.modelsName} · ${c.provider === 'custom' ? c.label ?? 'your server' : c.method === 'oauth' ? 'ChatGPT plan' : 'API key'}`));
     const cached = modelCache.get(c.provider);
     if (!cached) {
       list.append(h('div', { class: 'menu-note' }, 'Loading models…'));
@@ -791,6 +832,46 @@ function keyRow(provider: ProviderId, placeholder: string): HTMLElement {
   return h('div', { class: 'row' }, input, save);
 }
 
+/** Requests saved to run again: pick one to put it in the message box. */
+function savedCard(): HTMLElement {
+  const saved = state.settings.saved;
+  const lastRequest = [...state.transcript].reverse().find((i) => i.kind === 'user');
+  const name = h('input', { type: 'text', id: 'saved-name', placeholder: 'Name, for example “Morning report”', maxlength: '60' }) as HTMLInputElement;
+  const text = h('input', { type: 'text', id: 'saved-text', placeholder: 'What to ask Hover', maxlength: '4000' }) as HTMLInputElement;
+  if (lastRequest?.kind === 'user') text.value = lastRequest.text;
+  const add = h('button', { class: 'btn', id: 'saved-add', onClick: () => name.value.trim() && text.value.trim() && void setSetting({ saved: [...saved, { name: name.value, text: text.value }] }) }, 'Save');
+  return h(
+    'div',
+    { class: 'card', id: 'saved-card' },
+    h('div', { class: 'card-head' }, h('strong', {}, 'Saved requests')),
+    ...saved.map((r, index) =>
+      h(
+        'div',
+        { class: 'row saved-row' },
+        h('span', { class: 'saved-name', title: r.text }, r.name),
+        h(
+          'button',
+          {
+            class: 'btn',
+            'data-use': String(index),
+            onClick: () => {
+              draft = r.text;
+              view = 'chat';
+              render();
+              inputEl?.focus();
+            },
+          },
+          'Use',
+        ),
+        h('button', { class: 'btn danger', 'data-forget': String(index), onClick: () => void setSetting({ saved: saved.filter((_, i) => i !== index) }) }, 'Delete'),
+      ),
+    ),
+    h('div', { class: 'row' }, name),
+    h('div', { class: 'row' }, text, add),
+    h('p', {}, 'Something you ask for often. Use puts it in the message box so you can check it and press Enter; nothing runs by itself. The box above starts with your last request.'),
+  );
+}
+
 function providerCard(provider: ProviderId): HTMLElement {
   const meta = PROVIDERS[provider];
   const conn = state.connections.find((c) => c.provider === provider)!;
@@ -801,8 +882,8 @@ function providerCard(provider: ProviderId): HTMLElement {
     h(
       'div',
       { class: 'card-head' },
-      h('strong', {}, `${meta.modelsName} `, h('span', { class: 'menu-note' }, `by ${meta.name}`)),
-      conn.method ? h('span', { class: 'badge' }, conn.method === 'oauth' ? `Signed in · ${conn.label}` : `API key · ${conn.label}`) : h('span', { class: 'badge off' }, 'Not connected'),
+      h('strong', {}, `${meta.modelsName} `, h('span', { class: 'menu-note' }, provider === 'custom' ? 'local or OpenAI-compatible' : `by ${meta.name}`)),
+      conn.method ? h('span', { class: 'badge' }, provider === 'custom' ? `Connected · ${conn.label}` : conn.method === 'oauth' ? `Signed in · ${conn.label}` : `API key · ${conn.label}`) : h('span', { class: 'badge off' }, 'Not connected'),
     ),
   );
   const keyLink = h('button', { class: 'link', onClick: () => api.openExternal(meta.keyUrl) }, 'Get a key');
@@ -826,7 +907,7 @@ function providerCard(provider: ProviderId): HTMLElement {
               render();
             },
           },
-          conn.method === 'oauth' ? 'Sign out' : 'Remove key',
+          provider === 'custom' ? 'Disconnect' : conn.method === 'oauth' ? 'Sign out' : 'Remove key',
         ),
       ),
     );
@@ -863,6 +944,28 @@ function providerCard(provider: ProviderId): HTMLElement {
       ),
       h('div', { class: 'or' }, 'or use an API key (billed per use) · ', keyLink),
       keyRow(provider, 'sk-…'),
+    );
+  } else if (provider === 'custom') {
+    const url = h('input', { type: 'text', id: 'custom-url', placeholder: 'http://localhost:11434/v1', autocomplete: 'off', spellcheck: 'false' }) as HTMLInputElement;
+    const key = h('input', { type: 'password', id: 'custom-key', placeholder: 'Key (leave empty for a local server)', autocomplete: 'off', spellcheck: 'false' }) as HTMLInputElement;
+    const save = h('button', { class: 'btn', id: 'custom-save' }, 'Connect') as HTMLButtonElement;
+    const go = async () => {
+      if (!url.value.trim()) return;
+      save.disabled = true;
+      save.textContent = 'Checking…';
+      const res = await api.setCustomServer(url.value, key.value);
+      cardMessages.set(provider, res.ok ? { text: 'Connected.', ok: true } : { text: res.error ?? 'Could not reach that server.', ok: false });
+      if (res.ok) {
+        state.settings = (await api.getState()).settings;
+        await afterConnect(provider, res.connections);
+      } else render();
+    };
+    save.addEventListener('click', go);
+    for (const el of [url, key]) el.addEventListener('keydown', (e) => e.key === 'Enter' && go());
+    card.append(
+      h('p', {}, 'Any server that speaks the OpenAI chat format: Ollama or LM Studio on this computer (nothing leaves it), OpenRouter, or your own. Give its address ending in /v1. Seeing the screen needs a model that takes pictures, and acting needs one that can call tools; small local models are much less accurate at clicking than Claude, GPT or Gemini.'),
+      h('div', { class: 'row' }, url),
+      h('div', { class: 'row' }, key, save),
     );
   } else if (provider === 'anthropic') {
     card.append(h('p', {}, 'Anthropic does not allow Claude subscription sign-in inside other apps, so Claude connects with an API key from the Claude Console (billed per use). ', keyLink), keyRow(provider, 'sk-ant-…'));
@@ -925,6 +1028,7 @@ function renderSettings(): HTMLElement {
     providerCard('anthropic'),
     providerCard('openai'),
     providerCard('google'),
+    providerCard('custom'),
     h('h3', {}, 'Permissions'),
     ...permissionCards(),
     h('h3', {}, 'Voice'),
@@ -975,6 +1079,41 @@ function renderSettings(): HTMLElement {
       voiceError ? h('div', { class: 'msg-line err' }, voiceError) : null,
     ),
     h('h3', {}, 'General'),
+    h(
+      'div',
+      { class: 'card' },
+      h(
+        'label',
+        { class: 'check' },
+        (() => {
+          const box = h('input', { type: 'checkbox', id: 'dry-run', onChange: () => setSetting({ dryRun: box.checked }) });
+          box.checked = s.dryRun;
+          return box;
+        })(),
+        h('span', {}, h('strong', {}, 'Dry run'), h('small', {}, 'Hover lists the steps it would take and does none of them. Nothing is clicked or typed while this is on.')),
+      ),
+      h(
+        'label',
+        { class: 'check' },
+        (() => {
+          const box = h('input', { type: 'checkbox', id: 'speak', onChange: () => setSetting({ speak: box.checked }) });
+          box.checked = s.speak;
+          return box;
+        })(),
+        h('span', {}, h('strong', {}, 'Read replies aloud'), h('small', {}, 'Uses the voices built into your system, on this computer. While Hover is speaking it does not listen, so it cannot hear itself.')),
+      ),
+      h(
+        'label',
+        { class: 'check' },
+        (() => {
+          const box = h('input', { type: 'checkbox', id: 'show-clicks', onChange: () => setSetting({ showClicks: box.checked }) });
+          box.checked = s.showClicks;
+          return box;
+        })(),
+        h('span', {}, h('strong', {}, 'Show where Hover clicks'), h('small', {}, 'A ring appears for a moment where Hover has just clicked (Windows and macOS).')),
+      ),
+    ),
+    savedCard(),
     h(
       'div',
       { class: 'card' },
@@ -1175,6 +1314,8 @@ function onChatEvent(e: ChatEvent): void {
     case 'busy':
       state.busy = e.busy;
       if (view === 'chat') render();
+      if (e.busy) hush();
+      else speakReply();
       if (!e.busy) flushSpoken();
       return;
     case 'item': {

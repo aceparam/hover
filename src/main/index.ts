@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { MarkOverlay } from './marks';
+import { cleanServerUrl } from './providers/compatible';
 import { DoublePress } from './escStop';
 import { app, BrowserWindow, clipboard, ClipboardItem, desktopCapturer, dialog, globalShortcut, ipcMain, Menu, nativeImage, net, powerMonitor, safeStorage, screen, shell, systemPreferences, Tray } from 'electron';
 import { PROVIDERS, type ApprovalDecision, type AppState, type ChatEvent, type PermissionStatus, type ProviderId, type Settings } from '../shared/types';
@@ -563,7 +564,9 @@ async function performAction(action: InputAction): Promise<string | void> {
     }
     // Hover's own Esc must reach the app, not Hover's stop key.
     if (ownEscape) globalShortcut.unregister('Escape');
-    return await perform(toDevice(action));
+    const done = await perform(toDevice(action));
+    if (action.type === 'click' && store.getSettings().showClicks) marks.flash({ x: action.x, y: action.y });
+    return done;
   } finally {
     if (ownEscape) watchEscape(escapeWanted);
     if (passthrough && !win!.isDestroyed()) win!.setIgnoreMouseEvents(false);
@@ -695,6 +698,25 @@ function registerIpc(): void {
     }
   });
 
+  handle('setCustomServer', async (url: unknown, key: unknown) => {
+    const address = cleanServerUrl(url);
+    if (!address) return { ok: false, error: 'Enter the server’s address, starting with http:// or https://, for example http://localhost:11434/v1.', connections: registry.status() };
+    const before = { url: store.getSettings().customUrl, key: store.getApiKey('custom') };
+    store.updateSettings({ customUrl: address });
+    await store.setApiKey('custom', typeof key === 'string' && key.trim() ? key.trim() : undefined);
+    registry.invalidate('custom');
+    try {
+      // Listing models proves the address (and key, if any) work.
+      await registry.get('custom').listModels();
+      return { ok: true, connections: registry.status() };
+    } catch (err) {
+      store.updateSettings({ customUrl: before.url });
+      await store.setApiKey('custom', before.key);
+      registry.invalidate('custom');
+      return { ok: false, error: err instanceof UserFacingError ? err.message : 'Could not reach that server.', connections: registry.status() };
+    }
+  });
+
   handle('signInOpenAI', async () => {
     try {
       const record = await oauth.signIn(store.getOpenAIOAuth());
@@ -719,6 +741,7 @@ function registerIpc(): void {
       await store.setOpenAIOAuth(signedOut(record));
     } else {
       await store.setApiKey(provider, undefined);
+      if (provider === 'custom') store.updateSettings({ customUrl: '' });
     }
     registry.invalidate(provider);
     if (provider === 'google') live.stop();

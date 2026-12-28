@@ -2,6 +2,7 @@ import type { ConnectionStatus, ProviderId } from '../../shared/types';
 import { OAuthError, type OpenAIOAuth, signedOut } from '../auth/openai-oauth';
 import type { Store } from '../store';
 import { AnthropicProvider } from './anthropic';
+import { CompatibleProvider } from './compatible';
 import { GoogleProvider } from './google';
 import { OpenAIProvider } from './openai';
 import { type Provider, UserFacingError } from './types';
@@ -31,8 +32,18 @@ export class ProviderRegistry {
   }
 
   status(): ConnectionStatus[] {
-    return (['anthropic', 'openai', 'google'] as ProviderId[]).map((provider): ConnectionStatus => {
+    return (['anthropic', 'openai', 'google', 'custom'] as ProviderId[]).map((provider): ConnectionStatus => {
       if (this.overrides.has(provider)) return { provider, method: 'apiKey', label: 'test' };
+      if (provider === 'custom') {
+        const url = this.store.getSettings().customUrl;
+        let label = url;
+        try {
+          label = new URL(url).host;
+        } catch {
+          /* not set */
+        }
+        return url ? { provider, method: 'apiKey', label } : { provider, method: null };
+      }
       if (provider === 'openai' && this.openaiSignedIn()) {
         return { provider, method: 'oauth', label: this.store.getOpenAIOAuth()?.email ?? 'ChatGPT account' };
       }
@@ -71,6 +82,11 @@ export class ProviderRegistry {
           }
         },
       });
+    }
+    if (id === 'custom') {
+      const url = this.store.getSettings().customUrl;
+      if (!url) throw new UserFacingError('Add your server’s address in Settings first.');
+      return new CompatibleProvider(url, this.store.getApiKey('custom'));
     }
     const key = this.store.getApiKey(id);
     if (!key) throw new UserFacingError('Connect this provider in Settings first.');

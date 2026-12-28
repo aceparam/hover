@@ -4,6 +4,9 @@ import { BrowserWindow, ipcMain, screen } from 'electron';
 import path from 'node:path';
 import { coveredRects, type Mark } from '../shared/marks';
 
+/** How long the ring at a click stays. */
+const FLASH_MS = 650;
+
 export class MarkOverlay {
   private win: BrowserWindow | null = null;
   private ready = false;
@@ -52,8 +55,35 @@ export class MarkOverlay {
     if (!this.win || this.win.isDestroyed()) return;
     this.send();
     this.win.setIgnoreMouseEvents(true, this.closable ? { forward: true } : undefined);
-    this.win.hide();
+    if (!this.pulse) this.win.hide();
   }
+
+  /**
+   * Shows a ring for a moment at a point (desktop points): where Hover has just clicked.
+   * Only where the window is left out of screenshots, so that Hover does not see its own ring.
+   */
+  flash(point: { x: number; y: number }): void {
+    if (!this.closable) return;
+    const bounds = this.hidden ? screen.getDisplayNearestPoint(point).bounds : this.window().getBounds();
+    const win = this.window();
+    if (this.hidden) win.setBounds(bounds);
+    this.pulse = { x: Math.round(point.x - bounds.x), y: Math.round(point.y - bounds.y) };
+    this.send();
+    if (!win.isVisible()) {
+      win.showInactive();
+      win.setAlwaysOnTop(true, 'screen-saver');
+    }
+    clearTimeout(this.pulseTimer);
+    this.pulseTimer = setTimeout(() => {
+      this.pulse = null;
+      if (!this.win || this.win.isDestroyed()) return;
+      this.send();
+      if (this.hidden) this.win.hide();
+    }, FLASH_MS);
+  }
+
+  private pulse: { x: number; y: number } | null = null;
+  private pulseTimer: ReturnType<typeof setTimeout> | undefined;
 
   /** How many marks are on screen now. */
   get count(): number {
@@ -67,6 +97,7 @@ export class MarkOverlay {
   }
 
   destroy(): void {
+    clearTimeout(this.pulseTimer);
     if (this.win && !this.win.isDestroyed()) this.win.destroy();
     this.win = null;
   }
@@ -74,7 +105,7 @@ export class MarkOverlay {
   private protect = true;
 
   private send(): void {
-    if (this.ready && this.win && !this.win.isDestroyed()) this.win.webContents.send('hover:marks', this.shown, this.closable);
+    if (this.ready && this.win && !this.win.isDestroyed()) this.win.webContents.send('hover:marks', this.shown, this.closable, this.pulse);
   }
 
   private window(): BrowserWindow {

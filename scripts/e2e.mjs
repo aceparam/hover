@@ -248,7 +248,7 @@ app.whenReady().then(() => {
             const w = BrowserWindow.getAllWindows().find((x) => x.webContents.getURL().endsWith('overlay.html'));
             if (!w) return null;
             const drawn = await w.webContents.executeJavaScript(
-              `(() => { const c = document.querySelector('circle.mark'); const n = document.querySelector('.note'); return { count: document.body.dataset.marks, cx: c && Number(c.getAttribute('cx')), cy: c && Number(c.getAttribute('cy')), r: c && Number(c.getAttribute('r')), note: n && n.textContent }; })()`,
+              `(() => { const c = document.querySelector('circle.mark'); const n = document.querySelector('.note'); return { pulse: document.body.dataset.pulse, count: document.body.dataset.marks, cx: c && Number(c.getAttribute('cx')), cy: c && Number(c.getAttribute('cy')), r: c && Number(c.getAttribute('r')), note: n && n.textContent }; })()`,
             );
             return { visible: w.isVisible(), focused: w.isFocused(), bounds: w.getBounds(), drawn };
           });
@@ -278,7 +278,16 @@ app.whenReady().then(() => {
         assert.equal((await overlay())?.visible, false, 'Clear marks removes them');
         assert.equal(await page.locator('#clear-marks').count(), 0);
         step(`asked where something is, Hover circles it on the screen ${Math.max(Math.abs(offX), Math.abs(offY))} points from its centre with a note, without clicking or asking, and Clear marks removes it`);
-        await page.evaluate(() => window.hover.updateSettings({ screenAccess: true, actionsEnabled: true }));
+        // On Windows (and macOS) a ring shows for a moment where Hover clicked, when that is switched on.
+        const rings = process.platform === 'win32';
+        await page.evaluate((showClicks) => window.hover.updateSettings({ screenAccess: true, actionsEnabled: true, showClicks }), rings);
+        let ring = '';
+        const watchRing = (async () => {
+          for (let i = 0; rings && i < 120 && !ring; i++) {
+            ring = (await overlay())?.drawn.pulse || '';
+            if (!ring) await new Promise((r) => setTimeout(r, 40));
+          }
+        })();
         await send('click the green square');
         // While Hover works with Act on, Esc is its stop key (twice within a second); afterwards the key is given back.
         const escWhileBusy = await app.evaluate(({ globalShortcut }) => globalShortcut.isRegistered('Escape'));
@@ -287,6 +296,15 @@ app.whenReady().then(() => {
         const escAfter = await app.evaluate(({ globalShortcut }) => globalShortcut.isRegistered('Escape'));
         assert.equal(escWhileBusy, true, 'Esc is watched while Hover is acting');
         assert.equal(escAfter, false, 'Esc is given back when Hover has finished');
+        await watchRing;
+        if (rings) {
+          const [rx, ry] = ring.split(',').map(Number);
+          assert.ok(ring && Math.abs(rx - 134) <= 4 && Math.abs(ry - 234) <= 4, `a ring should show where Hover clicked, at about 134,234: got "${ring}"`);
+          await new Promise((r) => setTimeout(r, 900));
+          assert.equal((await overlay())?.visible, false, 'the ring goes away by itself');
+          console.log(`ok - a ring showed where Hover clicked (${ring}) and went away`);
+        }
+        await page.evaluate(() => window.hover.updateSettings({ showClicks: false }));
         const said = await lastAssistant().innerText();
         assert.match(said, /Clicked it\./, `the stand-in model said: ${said}`);
         const trail = async () => {
@@ -607,6 +625,83 @@ $p = 0; [void][W.F]::GetWindowThreadProcessId([W.F]::GetForegroundWindow(), [ref
   await page.click('#settings-btn');
   await page.selectOption('#quick-model', '');
   step('a quick model answers a simple request itself and passes a harder one to the main model');
+
+  // A model on the user's own server (Ollama, LM Studio, OpenRouter...): connected by its address, with no key.
+  {
+    const asked = [];
+    const local = http.createServer((req, res) => {
+      let raw = '';
+      req.on('data', (c) => (raw += c));
+      req.on('end', () => {
+        asked.push({ url: req.url, auth: req.headers.authorization, body: raw ? JSON.parse(raw) : null });
+        if (req.url === '/v1/models') return res.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify({ data: [{ id: 'tiny-local' }] }));
+        res.writeHead(200, { 'content-type': 'text/event-stream' });
+        for (const piece of ['Hello from ', 'your own server.']) res.write(`data: ${JSON.stringify({ choices: [{ index: 0, delta: { content: piece }, finish_reason: null }] })}\n\n`);
+        res.end(`data: ${JSON.stringify({ choices: [{ index: 0, delta: {}, finish_reason: 'stop' }] })}\n\ndata: [DONE]\n\n`);
+      });
+    });
+    await new Promise((r) => local.listen(0, '127.0.0.1', r));
+    try {
+      const before = (await page.evaluate(() => window.hover.getState())).settings;
+      await page.fill('#custom-url', 'ftp://nowhere');
+      await page.click('#custom-save');
+      await page.locator('[data-provider="custom"] .msg-line.err').waitFor();
+      await page.fill('#custom-url', `http://127.0.0.1:${local.address().port}/v1/`);
+      await page.click('#custom-save');
+      await page.locator('[data-provider="custom"] .badge', { hasText: 'Connected' }).waitFor();
+      await page.evaluate(() => window.hover.updateSettings({ model: { provider: 'custom', id: 'tiny-local' }, quickModel: null, screenAccess: false, actionsEnabled: false }));
+      await page.keyboard.press('Escape');
+      await page.click('[aria-label="New chat"]');
+      await send('hello from the test');
+      await lastAssistant().filter({ hasText: 'Hello from your own server.' }).waitFor({ timeout: 30_000 });
+      const chat = asked.find((a) => a.url === '/v1/chat/completions');
+      assert.ok(chat, `the chat request reached the server: ${JSON.stringify(asked.map((a) => a.url))}`);
+      assert.equal(chat.auth, undefined, 'no key is sent when none was given');
+      assert.equal(chat.body.model, 'tiny-local');
+      assert.equal(chat.body.messages.at(-1).content, 'hello from the test');
+      await page.evaluate((s) => window.hover.updateSettings({ model: s.model, screenAccess: s.screenAccess, actionsEnabled: s.actionsEnabled }), before);
+      await page.click('#settings-btn');
+      await page.click('[data-provider="custom"] .btn.danger');
+      await page.locator('[data-provider="custom"] .badge.off').waitFor();
+      assert.equal((await page.evaluate(() => window.hover.getState())).settings.customUrl, '');
+      step('a model on your own server is connected by its address without a key, answers a message, and can be disconnected');
+    } finally {
+      local.close();
+    }
+  }
+
+  // Dry run: the step is listed, nothing is asked and nothing is done.
+  await page.keyboard.press('Escape');
+  await page.click('[aria-label="New chat"]');
+  await page.evaluate(() => window.hover.updateSettings({ actionsEnabled: true }));
+  await page.click('#settings-btn');
+  await page.check('#dry-run');
+  await page.keyboard.press('Escape');
+  await page.locator('#dry-run-note').waitFor();
+  await send('just type this must not be typed');
+  await lastAssistant().filter({ hasText: /NOT performed|Keystrokes were sent|Failed:/ }).waitFor({ timeout: 30_000 });
+  assert.match(await lastAssistant().innerText(), /NOT performed/, 'a dry run tells the model nothing was done');
+  assert.equal(await page.locator('.approve').count(), 0, 'a dry run asks for no approval');
+  assert.match(await page.locator('.tool').last().innerText(), /Dry run: not done/);
+  await page.click('#settings-btn');
+  await page.uncheck('#dry-run');
+  await page.keyboard.press('Escape');
+  assert.equal(await page.locator('#dry-run-note').count(), 0);
+  step('a dry run lists the step, asks for nothing and does nothing');
+
+  // A saved request goes into the message box, and runs only when the user sends it.
+  await page.click('#settings-btn');
+  await page.fill('#saved-name', 'Morning report');
+  await page.fill('#saved-text', 'open my report and summarise it');
+  await page.click('#saved-add');
+  await page.locator('.saved-row', { hasText: 'Morning report' }).waitFor();
+  await page.click('[data-use="0"]');
+  assert.equal(await page.inputValue('#input'), 'open my report and summarise it');
+  await page.fill('#input', '');
+  await page.click('#settings-btn');
+  await page.click('[data-forget="0"]');
+  await waitFor(async () => (await page.evaluate(() => window.hover.getState())).settings.saved.length === 0, 'the saved request to be deleted');
+  step('a request can be saved, put back in the message box, and deleted');
 
   await page.keyboard.press('Escape');
   await page.click('[aria-label="New chat"]');

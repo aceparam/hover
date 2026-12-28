@@ -71,6 +71,8 @@ export function capSize(size: Size, limit: ImageLimit | undefined): Size {
  * which does not depend on the size.
  */
 export function imageLimitFor(provider: string, model: string): ImageLimit | undefined {
+  // A model on the user's own server: its limits are unknown, so pictures are kept to a moderate size.
+  if (provider === 'custom') return { long: 1568, short: 1024 };
   if (provider !== 'openai') return undefined;
   const id = model.toLowerCase();
   const keepsSize = /^gpt-(5\.[2-9]|5\.\d\d|[6-9]|\d\d)/.test(id) || id.startsWith('gpt-4.1-mini');

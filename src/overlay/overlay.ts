@@ -2,7 +2,7 @@
 import { layoutMark, type Mark } from '../shared/marks';
 
 declare global {
-  interface Window { hoverMarks: { onMarks(cb: (marks: Mark[], closable: boolean) => void): void; interactive(on: boolean): void; remove(index: number): void } }
+  interface Window { hoverMarks: { onMarks(cb: (marks: Mark[], closable: boolean, pulse: { x: number; y: number } | null) => void): void; interactive(on: boolean): void; remove(index: number): void } }
 }
 
 const SVG = 'http://www.w3.org/2000/svg';
@@ -20,7 +20,7 @@ function draw(name: string, attrs: Record<string, string | number>, color: strin
   shapes.append(el(name, { ...attrs, class: 'halo' }), el(name, { ...attrs, class: `mark c-${color}` }));
 }
 
-function render(marks: Mark[], closable: boolean): void {
+function render(marks: Mark[], closable: boolean, pulse: { x: number; y: number } | null): void {
   window.hoverMarks.interactive(false);
   shapes.replaceChildren();
   notes.replaceChildren();
@@ -60,7 +60,10 @@ function render(marks: Mark[], closable: boolean): void {
       notes.append(close);
     }
   });
+  // Where Hover has just clicked.
+  if (pulse) shapes.append(el('circle', { cx: pulse.x, cy: pulse.y, r: 18, class: 'pulse' }));
   document.body.dataset.marks = String(marks.length);
+  document.body.dataset.pulse = pulse ? `${pulse.x},${pulse.y}` : '';
 }
 
 window.hoverMarks.onMarks(render);

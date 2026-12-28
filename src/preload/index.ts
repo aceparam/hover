@@ -14,6 +14,7 @@ const api: HoverApi = {
   updateSettings: invoke('updateSettings'),
   listModels: invoke('listModels'),
   setApiKey: invoke('setApiKey'),
+  setCustomServer: invoke('setCustomServer'),
   signInOpenAI: invoke('signInOpenAI'),
   cancelSignIn: invoke('cancelSignIn'),
   disconnect: invoke('disconnect'),
