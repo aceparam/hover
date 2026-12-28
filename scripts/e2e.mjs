@@ -394,6 +394,27 @@ $p = 0; [void][W.F]::GetWindowThreadProcessId([W.F]::GetForegroundWindow(), [ref
       assert.match(String(front), /notepad/i, 'the keyboard stayed in Notepad');
       step(`typing lands in real Notepad, not in Hover or another on-top window (Hover had the keyboard: ${focused})`);
 
+      // Long text is pasted in one go, and what the user had on the clipboard is put back afterwards.
+      const pasteText = `${'Pasted text check, '.repeat(40)}end.`;
+      await app.evaluate(({ clipboard }) => clipboard.writeText('what the user had copied'));
+      await page.click('[aria-label="New chat"]');
+      const pasteBegan = Date.now();
+      await send(`just type ${pasteText}`);
+      await page.locator('.tool.pending').waitFor();
+      await page.click('.approve .btn:has-text("Allow")');
+      await lastAssistant().filter({ hasText: /Pasted in one go|Keystrokes were sent|Failed:/ }).waitFor({ timeout: 120_000 });
+      const pasteReply = await lastAssistant().innerText();
+      const pasteMs = Date.now() - pasteBegan;
+      assert.match(pasteReply, /Pasted in one go into the window titled ".*Notepad/, `long text should be pasted into Notepad, got: ${pasteReply}`);
+      let pasteContent = '';
+      for (let i = 0; i < 10 && !pasteContent.includes(pasteText); i++) pasteContent = await readNotepad();
+      assert.ok(pasteContent.includes(pasteText), `Notepad should contain all ${pasteText.length} pasted characters, it has ${pasteContent.length}: ${JSON.stringify(pasteContent.slice(-80))}`);
+      const clipAfter = await app.evaluate(({ clipboard }) => clipboard.readText());
+      assert.equal(clipAfter, 'what the user had copied', 'the clipboard is put back after the paste');
+      step(`long text (${pasteText.length} characters) is pasted into Notepad in ${(pasteMs / 1000).toFixed(1)} s and the clipboard is put back`);
+
+      // The steps below are about typing key by key, so pasting is switched off for them.
+      await app.evaluate(() => void (process.env.HOVER_E2E_NO_PASTE = '1'));
       // Long text takes longer to type than the helper's usual answer time (15 s). It must still finish,
       // and the helper must stay in step with Hover afterwards (a late answer once shifted every later one).
       const long = `${'Long text check, '.repeat(75)}done.`;
@@ -435,6 +456,7 @@ $p = 0; [void][W.F]::GetWindowThreadProcessId([W.F]::GetForegroundWindow(), [ref
       for (let i = 0; i < 10 && !afterContent.includes(afterText); i++) afterContent = await readNotepad();
       assert.ok(afterContent.includes(afterText), 'the text typed after the restart is in Notepad');
       step('after a job runs past its time, the helper starts afresh and the next typing lands in Notepad');
+      await app.evaluate(() => void delete process.env.HOVER_E2E_NO_PASTE);
 
       // The self-test: every job is asked and checked, and one report is saved in Downloads with no message text in it.
       await page.evaluate(() => window.hover.updateSettings({ screenAccess: true, actionsEnabled: true }));

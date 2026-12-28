@@ -1,6 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import { app, BrowserWindow, desktopCapturer, dialog, globalShortcut, ipcMain, Menu, nativeImage, net, powerMonitor, safeStorage, screen, shell, systemPreferences, Tray } from 'electron';
+import { app, BrowserWindow, clipboard, ClipboardItem, desktopCapturer, dialog, globalShortcut, ipcMain, Menu, nativeImage, net, powerMonitor, safeStorage, screen, shell, systemPreferences, Tray } from 'electron';
 import { PROVIDERS, type ApprovalDecision, type AppState, type ChatEvent, type PermissionStatus, type ProviderId, type Settings } from '../shared/types';
 import { inputControlStatus, listElements, onFocusResult, perform, releaseKeyboard, shutDown, warmUp, type InputAction } from './actions/drivers';
 import { Agent, type ScreenTarget } from './agent';
@@ -535,6 +535,48 @@ async function performAction(action: InputAction): Promise<string | void> {
   }
 }
 
+/** What Hover reads from the clipboard and writes back after a paste. */
+const RESTORABLE = /^(text\/plain|text\/html|text\/rtf|image\/png)$/;
+/** Time given to the app to take the paste before the clipboard is put back. */
+const PASTE_MS = 400;
+
+/**
+ * Pastes text into the focused field and puts the clipboard back as it was.
+ * Only done when the clipboard holds text, which Hover can put back: with
+ * anything else there (copied files, or nothing Hover can see) the text is
+ * typed instead, so nothing of the user's is lost. Not done on Linux, where
+ * terminals paste with other keys.
+ */
+async function pasteText(text: string): Promise<{ target: string } | null> {
+  if ((process.platform !== 'win32' && process.platform !== 'darwin') || process.env.HOVER_E2E_NO_PASTE) return null;
+  const keep: Record<string, Blob> = {};
+  try {
+    const [item] = await clipboard.read();
+    if (!item || !item.types.includes('text/plain')) return null;
+    for (const type of item.types) {
+      if (!RESTORABLE.test(type)) continue;
+      const data = await item.getType(type).catch(() => null);
+      if (data instanceof Blob) keep[type] = data;
+    }
+    if (!keep['text/plain']) return null;
+    await clipboard.writeText(text);
+  } catch {
+    return null;
+  }
+  try {
+    const target = await performAction({ type: 'keys', combo: { modifiers: [process.platform === 'darwin' ? 'cmd' : 'ctrl'], key: 'v' } });
+    await new Promise((r) => setTimeout(r, PASTE_MS));
+    return { target: typeof target === 'string' ? target : '' };
+  } finally {
+    // Put back what was there, unless the user has copied something else in the meantime.
+    try {
+      if ((await clipboard.readText()) === text) await clipboard.write([new ClipboardItem(keep)]);
+    } catch {
+      /* the clipboard could not be put back; the pasted text stays on it */
+    }
+  }
+}
+
 async function permissions(): Promise<PermissionStatus> {
   const control = await inputControlStatus();
   return {
@@ -800,6 +842,7 @@ if (!app.requestSingleInstanceLock()) {
       releaseFocus,
       elements: screenTargets,
       cursor: () => screen.getCursorScreenPoint(),
+      paste: pasteText,
       timing: (what, ms, tool) => {
         diagnostics.log('timing', { what, ms, tool });
         selfTest?.recorder.timing(what, ms);

@@ -38,6 +38,13 @@ export interface AgentDeps {
    * name and the desktop point at its middle. Null where the system cannot say.
    */
   elements?(): Promise<ScreenTarget[] | null>;
+  /**
+   * Puts text into the focused field in one go through the clipboard, and puts
+   * the clipboard back. Resolves null when that cannot be done here (for
+   * example the clipboard holds something that could not be put back): the
+   * text is then typed key by key. Otherwise the title of the window it went to, if known.
+   */
+  paste?(text: string): Promise<{ target: string } | null>;
   /** Where the pointer is now, in desktop points. Used to notice the user taking over. */
   cursor?(): { x: number; y: number };
   /** Called when a run of actions is over (end of a turn, or of a live tool batch). */
@@ -193,6 +200,8 @@ const near = (a: { x: number; y: number }, b: { x: number; y: number }) => Math.
  * SETTLE_MS (plus SECOND_LOOK_MS after a click), which is the most it ever
  * waited before.
  */
+/** Text at least this long is pasted rather than typed, where pasting is available. */
+const PASTE_MIN = 200;
 const SETTLE_MS = 250;
 const SETTLE_FIRST_MS = 20;
 const SETTLE_POLL_MS = 20;
@@ -305,6 +314,9 @@ export class Agent {
   private batchClick: { x: number; y: number } | undefined;
   /** Where Hover left the pointer, while no one else should have moved it. */
   private expectedCursor: { x: number; y: number } | undefined;
+  /** Long text that was last pasted, and whether the action now finishing was a paste. */
+  private lastPasted: string | undefined;
+  private pasted = false;
   private liveExecuting = false;
   private liveTakeover = false;
   /** A click refused because the screen around it had changed; repeating it is the model's confirmation. */
@@ -880,14 +892,18 @@ export class Agent {
           if (tool.name !== 'wait') this.listFresh = false;
           batch.screenshotInBatch = false;
           const pointer = tool.name === 'click' || tool.name === 'click_element' || tool.name === 'scroll' || tool.name === 'drag';
-          const note = !target
+          const wasPasted = this.pasted;
+          this.pasted = false;
+          const note = wasPasted
+            ? `Pasted in one go${target ? ` into the window titled "${target}"` : ''}. If the text is not there, call type_text again with the same text and it will be typed key by key.`
+            : !target
             ? 'Done.'
             : pointer
               ? `Done, in the window titled "${target}". If that is not the window you meant, your coordinates are off: look at the screenshot again.`
               : `Keystrokes were sent to the window titled "${target}". If that is not the intended window, click the right place and repeat.`;
           results.push({ id: call.id, name: call.name, text: note });
           if (target) {
-            this.setTool(itemId, 'done', `${pointer ? 'In' : 'Sent to'}: ${target}`);
+            this.setTool(itemId, 'done', `${pointer ? 'In' : wasPasted ? 'Pasted into' : 'Sent to'}: ${target}`);
             return;
           }
         }
@@ -1272,8 +1288,22 @@ export class Agent {
         this.expectedCursor = p;
         return perform({ type: 'scroll', ...p, direction: input.direction as 'up' | 'down' | 'left' | 'right', amount });
       }
-      case 'type_text':
-        return perform({ type: 'type', text: input.text as string });
+      case 'type_text': {
+        const text = input.text as string;
+        // Long text is pasted: typing it key by key takes seconds to half a minute. Asking again for
+        // the same text means the paste did not take (some apps do not paste this way): then it is typed.
+        if (this.deps.paste && text.length >= PASTE_MIN && text !== this.lastPasted) {
+          check();
+          const pasted = await this.deps.paste(text);
+          if (pasted) {
+            this.lastPasted = text;
+            this.pasted = true;
+            return pasted.target;
+          }
+        }
+        this.lastPasted = undefined;
+        return perform({ type: 'type', text });
+      }
       case 'press_keys':
         return perform({ type: 'keys', combo: parseCombo(input.keys as string) });
       case 'open_url': {

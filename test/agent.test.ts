@@ -80,6 +80,7 @@ function harness(settings: Partial<Settings>, script: Script[], displays = 1, el
     },
     ...(cursor ? { cursor } : {}),
     openUrl: async (u) => void opened.push(u),
+    paste: async (t) => (out.paste ? out.paste(t) : null),
     releaseFocus: async () => void log.focusReleased++,
     platform: elements?.platform ?? 'darwin',
     ...(elements ? { elements: async () => elements.list() } : {}),
@@ -96,7 +97,7 @@ function harness(settings: Partial<Settings>, script: Script[], displays = 1, el
     return () => clearInterval(timer);
   };
   const handled = new Set<string>();
-  const out = { agent, events, performed, opened, log, current, approve, regions, afterPerform: undefined as ((a: InputAction) => void) | undefined };
+  const out = { agent, events, performed, opened, log, current, approve, regions, afterPerform: undefined as ((a: InputAction) => void) | undefined, paste: undefined as ((text: string) => { target: string } | null) | undefined };
   return out;
 }
 
@@ -983,3 +984,39 @@ describe('watching the screen settle after an action', () => {
   });
 });
 
+
+describe('long text is pasted', () => {
+  const long = 'Long text. '.repeat(30);
+  const type = (text: string) => call({ name: 'type_text', input: { text } });
+
+  it('pastes text of 200 characters or more and types shorter text', async () => {
+    const pasted: string[] = [];
+    const h = harness({ actionsEnabled: true }, [type(long), type('short'), end('done')]);
+    h.paste = (t) => (pasted.push(t), { target: 'Notes' });
+    const stop = h.approve('chat');
+    await h.agent.send('write it');
+    stop();
+    expect(pasted).toEqual([long]);
+    expect(h.performed).toEqual([{ type: 'type', text: 'short' }]);
+    expect(h.log.results[0]![0]!.text).toMatch(/^Pasted in one go into the window titled "Notes"\. If the text is not there, call type_text again/);
+    expect(h.events.some((e) => e.type === 'tool-update' && e.detail === 'Pasted into: Notes')).toBe(true);
+  });
+
+  it('types the text key by key when the same text is asked for again, or when pasting is not possible', async () => {
+    const pasted: string[] = [];
+    const h = harness({ actionsEnabled: true }, [type(long), type(long), end('done')]);
+    h.paste = (t) => (pasted.push(t), { target: '' });
+    const stop = h.approve('chat');
+    await h.agent.send('write it');
+    stop();
+    expect(pasted).toEqual([long]);
+    expect(h.performed).toEqual([{ type: 'type', text: long }]);
+
+    const none = harness({ actionsEnabled: true }, [type(long), end('done')]);
+    none.paste = () => null;
+    const stop2 = none.approve('chat');
+    await none.agent.send('write it');
+    stop2();
+    expect(none.performed).toEqual([{ type: 'type', text: long }]);
+  });
+});
