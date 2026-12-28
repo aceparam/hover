@@ -6,7 +6,7 @@ import { type ImageLimit, imageLimitFor, identicalLook, LOOK_WIDTH, patchSame, t
 import { instantCommand } from './actions/instant';
 import { parseCombo } from './actions/keys';
 import { checkClick, mismatchMessage, type Rect } from './actions/target';
-import { availableTools, HAND_OVER, summarize, type ToolDef, type ToolInput, validateInput, withGrid } from './actions/tools';
+import { availableTools, HAND_OVER, NOT_FOR_ME, summarize, type ToolDef, type ToolInput, validateInput, withGrid } from './actions/tools';
 import { type ChatSession, type ImageData, type Provider, type SeedMessage, type StepResult, type ToolCall, type ToolResult, UserFacingError } from './providers/types';
 
 const MAX_STEPS = 40;
@@ -46,6 +46,8 @@ export interface AgentDeps {
    * text is then typed key by key. Otherwise the title of the window it went to, if known.
    */
   paste?(text: string): Promise<{ target: string } | null>;
+  /** True when the user's pointer is put back after each action, so it is not where Hover acted. */
+  parksPointer?(): boolean;
   /** Draws these marks over the screen, replacing any shown before. An empty list removes them. */
   showMarks?(marks: Mark[]): void;
   /** Where the pointer is now, in desktop points. Used to notice the user taking over. */
@@ -197,6 +199,9 @@ export function systemPrompt(platform: NodeJS.Platform, opts: { screen: boolean;
   return lines.join('\n\n');
 }
 
+const HEARD_RULE =
+  'The latest request was heard through a microphone that stays open, and turned into text, so it may not be meant for you at all. People near the computer talk to each other, take calls, think aloud and play videos. Judge from the words and from the conversation so far whether they are addressed to you as a request or a question. If they are not (talk between people, a remark to someone else, one side of a call, audio from a video, a fragment that asks for nothing, noise), call not_for_me alone and write nothing: do not answer, comment or act. If they plausibly are for you, handle them as usual, and if they are for you but unclear, ask what was meant. Words that use your name, Hover, or that continue what you were just asked, are for you.';
+
 const DRY_RUN_RESULT = 'Dry run: this step was listed for the user and NOT performed. Nothing on screen has changed. Go on listing the remaining steps.';
 
 /** Most actions accepted in one reply. More than this is a plan made without looking; none of it runs. */
@@ -305,6 +310,8 @@ interface Batch {
   actions: number;
   /** The result given to the quick model's hand_over call, when it made one. */
   handOver: ToolResult | null;
+  /** The model said that what was heard was not meant for Hover. */
+  notForMe: boolean;
   /** Calls not run because the screen had changed since the screenshot: nothing went wrong, the model only has to look again. */
   refused: Set<string>;
 }
@@ -502,7 +509,8 @@ export class Agent {
     return seed;
   }
 
-  async send(text: string): Promise<void> {
+  async send(text: string, opts: { spoken?: boolean } = {}): Promise<void> {
+    const spoken = opts.spoken === true;
     const trimmed = text.trim();
     if (!trimmed || this.busy) return;
     const settings = this.deps.getSettings();
@@ -537,7 +545,8 @@ export class Agent {
         if (turn) first = draft.result;
       }
       if (abort.signal.aborted) return;
-      turn ??= await this.begin(trimmed, settings);
+      turn ??= await this.begin(trimmed, settings, spoken);
+      const turnStart = this.transcript.length;
       for (const notice of turn.notices) this.push({ kind: 'error', id: crypto.randomUUID(), text: notice });
       this.push({ kind: 'user', id: crypto.randomUUID(), text: trimmed, screenshot: turn.screenshot });
 
@@ -593,7 +602,7 @@ export class Agent {
             if (abort.signal.aborted) return;
             // The draft failed part-way: its changes are already undone, so ask again from the start.
             if (!result) {
-              turn = await this.begin(trimmed, settings);
+              turn = await this.begin(trimmed, settings, spoken);
               result = await live(turn);
             }
           } else {
@@ -612,6 +621,13 @@ export class Agent {
 
         for (const call of result.toolCalls) if (!started.has(call.id)) start(call);
         await chain;
+        // What was heard was not for Hover: it leaves no trace in the conversation, on screen or with the model.
+        if (batch.notForMe && step === 0 && !batch.acted) {
+          const gone = this.transcript.splice(turnStart).map((i) => i.id);
+          turn.undo();
+          this.deps.emit({ type: 'remove', ids: gone });
+          return;
+        }
         await this.finishBatch(batch, turn.screenOn, abort.signal);
         this.deps.timing?.('step', Date.now() - stepBegan);
         const byId = new Map(batch.results.map((r) => [r.id, r]));
@@ -670,7 +686,9 @@ export class Agent {
    * screenshot, the user's message added to the conversation. Shows nothing
    * and can be undone, so it also serves for a draft.
    */
-  private async begin(trimmed: string, settings: Settings): Promise<Turn> {
+  private async begin(trimmed: string, settings: Settings, spoken = false): Promise<Turn> {
+    // With the wake word on, everything that gets here was addressed to Hover by name.
+    const heard = spoken && settings.addressedOnly && !settings.wakeWord;
     if (!settings.model) throw new UserFacingError('Choose a model first: connect a provider in Settings, then pick a model.');
     const provider = this.deps.getProvider(settings.model.provider);
     const quick = quickFor(settings);
@@ -726,11 +744,13 @@ export class Agent {
     const toolOpts = { screen: screenOn, actions: settings.actionsEnabled, grid: this.grid, elements: screenOn && this.useElements };
     const tools = this.grid ? withGrid(availableTools(toolOpts), this.grid) : availableTools(toolOpts);
     const system = systemPrompt(this.deps.platform, { ...toolOpts, marks: screenOn && Boolean(this.deps.showMarks), instructions: settings.instructions, dryRun: settings.dryRun });
+    const offered = heard ? [...tools, NOT_FOR_ME] : tools;
+    const prompt = heard ? `${system}\n\n${HEARD_RULE}` : system;
     return {
       session,
-      tools: quick ? [...tools, HAND_OVER] : tools,
-      system: quick ? `${system}\n\n${QUICK_RULE}` : system,
-      main: quick ? { model: settings.model.id, tools, system } : undefined,
+      tools: quick ? [...offered, HAND_OVER] : offered,
+      system: quick ? `${prompt}\n\n${QUICK_RULE}` : prompt,
+      main: quick ? { model: settings.model.id, tools: offered, system: prompt } : undefined,
       screenOn,
       screenshot: Boolean(screenshot),
       notices,
@@ -757,7 +777,8 @@ export class Agent {
       if (this.wanted !== key || this.busy) return;
       const abort = new AbortController();
       const sink = new DraftSink();
-      const turn = this.begin(trimmed, settings).catch(() => null);
+      // A draft is only ever made from speech.
+      const turn = this.begin(trimmed, settings, true).catch(() => null);
       const result = turn.then(async (t) => {
         if (!t) return null;
         try {
@@ -807,7 +828,7 @@ export class Agent {
 
   private newBatch(): Batch {
     this.batchClick = undefined;
-    return { results: [], halted: '', acted: false, focusReleased: false, screenshotInBatch: false, actions: 0, handOver: null, refused: new Set() };
+    return { results: [], halted: '', acted: false, focusReleased: false, screenshotInBatch: false, actions: 0, handOver: null, notForMe: false, refused: new Set() };
   }
 
   /** Runs one call of a reply, after the ones before it. Adds exactly one result to the batch. */
@@ -829,6 +850,12 @@ export class Agent {
       if (!tool) {
         fail(`The tool "${call.name}" is not available.`);
         batch.halted = SKIPPED;
+        return;
+      }
+      if (tool.name === NOT_FOR_ME.name) {
+        batch.notForMe = true;
+        results.push({ id: call.id, name: call.name, text: 'Ignored.' });
+        batch.halted = 'Not run: what was heard was not for you.';
         return;
       }
       if (tool.name === HAND_OVER.name) {
@@ -964,6 +991,8 @@ export class Agent {
             if (signal.aborted) throw new Error(CANCELLED);
           }
           const target = ((await this.runAction(tool.name, input, signal)) || '').replace(/\s+/g, ' ').trim().slice(0, 80);
+          // With a pointer of its own, Hover has put the user's pointer back: that is where it should still be.
+          if (this.expectedCursor && this.deps.parksPointer?.()) this.expectedCursor = this.deps.cursor?.();
           this.deps.timing?.('action', Date.now() - began, tool.name);
           batch.acted = batch.acted || tool.name !== 'wait';
           if (tool.name !== 'wait') this.listFresh = false;

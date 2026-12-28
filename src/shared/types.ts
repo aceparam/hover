@@ -61,6 +61,10 @@ export interface Settings {
   dryRun: boolean;
   /** Read replies aloud with the system's own voice. Off by default. */
   speak: boolean;
+  /** Hover shows a pointer of its own where it acts, and (Windows) puts your pointer back where it was after each action. */
+  ownPointer: boolean;
+  /** Voice: let the model ignore speech that is not addressed to Hover, and do not let such speech interrupt its work. */
+  addressedOnly: boolean;
   /** Show a ring on screen where Hover has just clicked. */
   showClicks: boolean;
   /** Requests the user saved to run again. */
@@ -101,6 +105,8 @@ export const DEFAULT_SETTINGS: Settings = {
   dryRun: false,
   speak: false,
   showClicks: false,
+  ownPointer: true,
+  addressedOnly: true,
   saved: [],
   customUrl: '',
   showGuide: true,
@@ -122,6 +128,8 @@ export type ChatEvent =
   | { type: 'tool-update'; id: string; status: Extract<TranscriptItem, { kind: 'tool' }>['status']; detail?: string }
   | { type: 'approval-request'; id: string; summary: string }
   | { type: 'busy'; busy: boolean }
+  /** Takes items back out of the conversation: what was heard was not meant for Hover. */
+  | { type: 'remove'; ids: string[] }
   /** How many marks Hover has drawn over the screen. */
   | { type: 'marks'; count: number }
   | { type: 'reset' };
@@ -177,7 +185,8 @@ export interface HoverApi {
   signInOpenAI(): Promise<{ ok: boolean; error?: string; connections: ConnectionStatus[] }>;
   cancelSignIn(): Promise<void>;
   disconnect(provider: ProviderId): Promise<{ connections: ConnectionStatus[]; note?: string }>;
-  send(text: string): Promise<void>;
+  /** spoken: the words came from the microphone, so they may not be meant for Hover. */
+  send(text: string, spoken?: boolean): Promise<void>;
   /** Gives the model a head start on a request the user has probably just finished saying. */
   prepare(text: string): Promise<void>;
   stop(): Promise<void>;

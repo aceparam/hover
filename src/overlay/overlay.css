@@ -10,3 +10,7 @@ html, body { margin: 0; width: 100%; height: 100%; overflow: hidden; background:
 .note.c-white { border-color: #ffffff; background: #ffffff; color: #111111; } .note.c-black { border-color: #111111; background: #111111; color: #ffffff; }
 .pulse { fill: none; stroke: #ff2fd0; stroke-width: 4; opacity: 0.9; animation: pulse 0.65s ease-out forwards; transform-box: fill-box; transform-origin: center; }
 @keyframes pulse { from { transform: scale(0.5); opacity: 1; } to { transform: scale(1.4); opacity: 0; } }
+#pointer { position: absolute; left: 0; top: 0; display: none; margin: -2px 0 0 -2px; filter: drop-shadow(0 1px 2px rgba(0, 0, 0, 0.5)); }
+#pointer.on { display: block; }
+#pointer.glide { transition: transform 0.16s ease-out; }
+.pointer-shape { fill: #ff2fd0; stroke: #ffffff; stroke-width: 2; stroke-linejoin: round; }

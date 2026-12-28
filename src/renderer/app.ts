@@ -571,6 +571,12 @@ const voice = new Voice({
     if (state.settings.wakeWord) request = stripWakeWord(text);
     if (!request) return;
     const stopWord = /^(stop|cancel|wait|quiet|never ?mind)[.!]?$/i.test(request);
+    // Talk that may not be for Hover does not interrupt its work: it waits until Hover is done and is judged then.
+    // "Stop" and anything said to Hover by name still interrupt at once.
+    if (state.busy && state.settings.addressedOnly && !state.settings.wakeWord && !stopWord && stripWakeWord(text) === null) {
+      spoken.push(request);
+      return;
+    }
     if (state.busy) {
       // Speaking while Hover is working interrupts it: the work in progress is dropped
       // and what was just said is handled instead, as soon as the stop has taken effect.
@@ -629,7 +635,7 @@ function flushSpoken(): void {
     updateListenPill();
     return;
   }
-  void api.send(spoken.splice(0).join(' '));
+  void api.send(spoken.splice(0).join(' '), true);
 }
 
 const LISTEN_TEXT: Record<VoiceState, string> = { off: 'Listen', starting: 'Starting…', listening: 'Listening', hearing: 'Hearing you…', transcribing: 'Got it…', error: 'Listen' };
@@ -1059,6 +1065,16 @@ function renderSettings(): HTMLElement {
         'label',
         { class: 'check' },
         (() => {
+          const box = h('input', { type: 'checkbox', id: 'addressed-only', onChange: () => setSetting({ addressedOnly: box.checked }) });
+          box.checked = s.addressedOnly;
+          return box;
+        })(),
+        h('span', {}, h('strong', {}, 'Ignore what is not said to Hover'), h('small', {}, 'Your model decides whether what it heard was meant for Hover, and lets the rest pass without answering or acting. Talk that is not for Hover also does not interrupt its work; “stop”, or anything starting with “Hover”, still does. What was heard is still sent to your model to be judged.')),
+      ),
+      h(
+        'label',
+        { class: 'check' },
+        (() => {
           const box = h('input', { type: 'checkbox', id: 'plan-ahead', onChange: () => (voice.setStreaming(box.checked), void setSetting({ planAhead: box.checked })) });
           box.checked = s.planAhead;
           return box;
@@ -1101,6 +1117,16 @@ function renderSettings(): HTMLElement {
           return box;
         })(),
         h('span', {}, h('strong', {}, 'Read replies aloud'), h('small', {}, 'Uses the voices built into your system, on this computer. While Hover is speaking it does not listen, so it cannot hear itself.')),
+      ),
+      h(
+        'label',
+        { class: 'check' },
+        (() => {
+          const box = h('input', { type: 'checkbox', id: 'own-pointer', onChange: () => setSetting({ ownPointer: box.checked }) });
+          box.checked = s.ownPointer;
+          return box;
+        })(),
+        h('span', {}, h('strong', {}, 'Give Hover its own pointer'), h('small', {}, 'Hover shows a pointer of its own where it clicks, scrolls and drags. On Windows your pointer is put back where it was after each action; on macOS it still moves. Turn this off if an app reacts badly to the pointer leaving right after a click.')),
       ),
       h(
         'label',
@@ -1306,6 +1332,13 @@ function onChatEvent(e: ChatEvent): void {
       state.busy = false;
       render();
       inputEl?.focus();
+      return;
+    case 'remove':
+      state.transcript = state.transcript.filter((i) => !e.ids.includes(i.id));
+      if (view === 'chat') render();
+      // A brief sign that Hover heard it and let it pass.
+      showHeard('(heard, not for Hover)');
+      setTimeout(() => heardSoFar === '(heard, not for Hover)' && showHeard(''), 2500);
       return;
     case 'marks':
       state.marks = e.count;

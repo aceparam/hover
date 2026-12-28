@@ -84,6 +84,7 @@ function harness(settings: Partial<Settings>, script: Script[], displays = 1, el
     openUrl: async (u) => void opened.push(u),
     paste: async (t) => (out.paste ? out.paste(t) : null),
     showMarks: (m) => void shown.push(m),
+    parksPointer: () => out.parks,
     releaseFocus: async () => void log.focusReleased++,
     platform: elements?.platform ?? 'darwin',
     ...(elements ? { elements: async () => elements.list() } : {}),
@@ -100,7 +101,7 @@ function harness(settings: Partial<Settings>, script: Script[], displays = 1, el
     return () => clearInterval(timer);
   };
   const handled = new Set<string>();
-  const out = { agent, events, performed, opened, shown, log, current, approve, regions, afterPerform: undefined as ((a: InputAction) => void) | undefined, paste: undefined as ((text: string) => { target: string } | null) | undefined };
+  const out = { agent, events, performed, opened, shown, parks: false, log, current, approve, regions, afterPerform: undefined as ((a: InputAction) => void) | undefined, paste: undefined as ((text: string) => { target: string } | null) | undefined };
   return out;
 }
 
@@ -1148,5 +1149,67 @@ describe('dry run', () => {
     const off = harness({ actionsEnabled: true }, [end('ok')]);
     await off.agent.send('hello');
     expect(off.log.systems[0]).not.toMatch(/Dry run/);
+  });
+});
+
+describe('speech that is not for Hover', () => {
+  const ignore = call({ name: 'not_for_me', input: {} });
+
+  it('offers the model a way to let it pass only for spoken requests, and leaves no trace when it does', async () => {
+    const h = harness({}, [ignore, end('Typed answer.')]);
+    await h.agent.send('did you see the game last night', { spoken: true });
+    expect(h.log.tools[0]).toContain('not_for_me');
+    expect(h.log.systems[0]).toMatch(/heard through a microphone/);
+    expect(h.agent.getTranscript()).toEqual([]);
+    const removed = h.events.find((e) => e.type === 'remove');
+    expect(removed && removed.type === 'remove' && removed.ids).toHaveLength(1);
+    expect(h.events.at(-1)).toEqual({ type: 'busy', busy: false });
+
+    await h.agent.send('what is two plus two');
+    expect(h.log.tools[1]).not.toContain('not_for_me');
+    expect(h.log.systems[1]).not.toMatch(/heard through a microphone/);
+    expect(h.agent.getTranscript().map((i) => i.kind)).toEqual(['user', 'assistant']);
+  });
+
+  it('is not offered when the setting is off or the wake word is on', async () => {
+    for (const settings of [{ addressedOnly: false }, { wakeWord: true }]) {
+      const h = harness(settings, [end('ok')]);
+      await h.agent.send('open the report', { spoken: true });
+      expect(h.log.tools[0]).not.toContain('not_for_me');
+    }
+  });
+
+  it('cannot be used to hide an action that has already run', async () => {
+    const h = harness({ actionsEnabled: true }, [
+      (_o) => ({ stop: 'tools', toolCalls: [{ id: 'a', name: 'press_keys', input: { keys: 'enter' } }, { id: 'b', name: 'not_for_me', input: {} }] }),
+      end('done'),
+    ]);
+    const stop = h.approve('chat');
+    await h.agent.send('submit it', { spoken: true });
+    stop();
+    expect(h.performed).toHaveLength(1);
+    expect(h.events.some((e) => e.type === 'remove')).toBe(false);
+    expect(h.agent.getTranscript().some((i) => i.kind === 'user')).toBe(true);
+  });
+});
+
+describe('a pointer of its own', () => {
+  it('does not take the user\'s pointer being back where it was for the user taking over', async () => {
+    let at = { x: 5, y: 5 };
+    const h = harness({ screenAccess: true, actionsEnabled: true }, [call({ name: 'click', input: { x: 100, y: 50 } }), call({ name: 'click', input: { x: 200, y: 50 } }), end('done')], 1, undefined, undefined, () => at);
+    h.parks = true;
+    const stop = h.approve('chat');
+    await h.agent.send('click twice');
+    stop();
+    expect(h.performed).toHaveLength(2);
+    expect(h.events.some((e) => e.type === 'item' && e.item.kind === 'error')).toBe(false);
+    // And a pointer that really was moved after Hover put it back still stops the work.
+    let reads = 0;
+    const moved = harness({ screenAccess: true, actionsEnabled: true }, [call({ name: 'click', input: { x: 100, y: 50 } }), call({ name: 'click', input: { x: 200, y: 50 } }), end('done')], 1, undefined, undefined, () => (++reads <= 1 ? { x: 5, y: 5 } : { x: 400, y: 400 }));
+    moved.parks = true;
+    const stop2 = moved.approve('chat');
+    await moved.agent.send('click twice');
+    stop2();
+    expect(moved.performed).toHaveLength(1);
   });
 });

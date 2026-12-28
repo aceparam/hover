@@ -4,6 +4,8 @@ import { BrowserWindow, ipcMain, screen } from 'electron';
 import path from 'node:path';
 import { coveredRects, type Mark } from '../shared/marks';
 
+const sameRect = (a: Electron.Rectangle, b: Electron.Rectangle): boolean => a.x === b.x && a.y === b.y && a.width === b.width && a.height === b.height;
+
 /** How long the ring at a click stays. */
 const FLASH_MS = 650;
 
@@ -55,7 +57,7 @@ export class MarkOverlay {
     if (!this.win || this.win.isDestroyed()) return;
     this.send();
     this.win.setIgnoreMouseEvents(true, this.closable ? { forward: true } : undefined);
-    if (!this.pulse) this.win.hide();
+    if (!this.pulse && !this.cursor) this.win.hide();
   }
 
   /**
@@ -78,10 +80,39 @@ export class MarkOverlay {
       this.pulse = null;
       if (!this.win || this.win.isDestroyed()) return;
       this.send();
-      if (this.hidden) this.win.hide();
+      if (this.hidden && !this.cursor) this.win.hide();
     }, FLASH_MS);
   }
 
+  /**
+   * Shows Hover's own pointer at a point (desktop points), or takes it away with null.
+   * Only where the window is left out of screenshots.
+   */
+  pointer(point: { x: number; y: number } | null): void {
+    if (!this.closable) return;
+    if (!point) {
+      if (!this.cursor) return;
+      this.cursor = null;
+      if (!this.win || this.win.isDestroyed()) return;
+      this.send();
+      if (this.hidden && !this.pulse) this.win.hide();
+      return;
+    }
+    const win = this.window();
+    const alone = this.hidden && !this.pulse && !this.cursor;
+    const display = screen.getDisplayNearestPoint(point).bounds;
+    // With nothing else shown the window follows the pointer to its display.
+    if (alone || (this.hidden && !this.pulse && !sameRect(win.getBounds(), display))) win.setBounds(display);
+    const bounds = win.getBounds();
+    this.cursor = { x: Math.round(point.x - bounds.x), y: Math.round(point.y - bounds.y) };
+    this.send();
+    if (!win.isVisible()) {
+      win.showInactive();
+      win.setAlwaysOnTop(true, 'screen-saver');
+    }
+  }
+
+  private cursor: { x: number; y: number } | null = null;
   private pulse: { x: number; y: number } | null = null;
   private pulseTimer: ReturnType<typeof setTimeout> | undefined;
 
@@ -105,7 +136,7 @@ export class MarkOverlay {
   private protect = true;
 
   private send(): void {
-    if (this.ready && this.win && !this.win.isDestroyed()) this.win.webContents.send('hover:marks', this.shown, this.closable, this.pulse);
+    if (this.ready && this.win && !this.win.isDestroyed()) this.win.webContents.send('hover:marks', this.shown, this.closable, this.pulse, this.cursor);
   }
 
   private window(): BrowserWindow {

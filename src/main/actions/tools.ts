@@ -178,6 +178,14 @@ export const HAND_OVER: ToolDef = {
   parameters: obj({}, []),
 };
 
+/** Offered only for a request that was heard through the microphone: the model's way to say the words were not meant for Hover. */
+export const NOT_FOR_ME: ToolDef = {
+  name: 'not_for_me',
+  group: 'control',
+  description: 'Call this alone, writing nothing, when what was heard is not addressed to you: people talking to each other or on a call, someone thinking aloud, audio from a video, a fragment, or noise. Hover then drops it silently.',
+  parameters: obj({}, []),
+};
+
 export function availableTools(opts: { screen: boolean; actions: boolean; elements?: boolean }): ToolDef[] {
   return TOOLS.filter((t) => {
     if (t.group === 'control') return false;

@@ -608,3 +608,14 @@ describe('helperTimeout', () => {
     expect(helperTimeout({ type: 'type', text: 'x'.repeat(1000) })).toBe(55_000);
   });
 });
+
+describe('parking the pointer on Windows', () => {
+  it('puts the pointer back after a click, scroll or drag, even when the action fails, and not otherwise', async () => {
+    const { winBody } = await import('../src/main/actions/drivers');
+    const parked = winBody({ type: 'click', x: 10, y: 20, button: 'left', count: 1, park: true });
+    expect(parked).toMatch(/^\[HoverInput\]::Park\(\)\ntry \{\n\$HoverNote = \[HoverInput\]::Click\(10, 20, \$false, 1, \d+\)\n\} finally \{ \[HoverInput\]::Unpark\(\) \}\n$/);
+    expect(winBody({ type: 'click', x: 10, y: 20, button: 'left', count: 1 })).not.toMatch(/Park/);
+    expect(winBody({ type: 'drag', x: 1, y: 2, toX: 3, toY: 4, park: true })).toMatch(/Park\(\)[\s\S]*Drag\(1, 2, 3, 4[\s\S]*Unpark/);
+    expect(winBody({ type: 'scroll', x: 1, y: 2, direction: 'down', amount: 3, park: true })).toMatch(/Park\(\)[\s\S]*Scroll[\s\S]*Unpark/);
+  });
+});

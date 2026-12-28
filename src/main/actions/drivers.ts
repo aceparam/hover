@@ -10,9 +10,10 @@ import { type ChildProcessWithoutNullStreams, execFile, spawn } from 'node:child
 import type { KeyCombo, Modifier } from './keys';
 
 export type InputAction =
-  | { type: 'click'; x: number; y: number; button: 'left' | 'right'; count: 1 | 2 }
-  | { type: 'drag'; x: number; y: number; toX: number; toY: number }
-  | { type: 'scroll'; x: number; y: number; direction: 'up' | 'down' | 'left' | 'right'; amount: number }
+  /** `park` (Windows): the user's pointer is put back where it was as soon as the action is done. */
+  | { type: 'click'; x: number; y: number; button: 'left' | 'right'; count: 1 | 2; park?: boolean }
+  | { type: 'drag'; x: number; y: number; toX: number; toY: number; park?: boolean }
+  | { type: 'scroll'; x: number; y: number; direction: 'up' | 'down' | 'left' | 'right'; amount: number; park?: boolean }
   | { type: 'type'; text: string }
   | { type: 'keys'; combo: KeyCombo }
   /** `near`: on Windows, the app's window is moved onto the display holding this rectangle (physical pixels) if it opens elsewhere. */
@@ -347,6 +348,11 @@ public static class HoverInput {
     return root;
   }
 
+  // Where the user's pointer was before Hover borrowed it, to put it back afterwards.
+  static POINT parked; static bool hasParked;
+  public static void Park() { hasParked = GetCursorPos(out parked); }
+  public static void Unpark() { if (hasParked) { Thread.Sleep(30); SetCursorPos(parked.x, parked.y); hasParked = false; } }
+
   public static string Click(int x, int y, bool right, int count, uint hoverPid) {
     IntPtr root = MoveTo(x, y, hoverPid);
     for (int i = 0; i < count; i++) {
@@ -439,6 +445,14 @@ function powershell(script: string): Command {
 
 /** The PowerShell statements for one action, assuming the prelude has already run. */
 export function winBody(a: InputAction): string {
+  // The pointer is borrowed for the action and put back even when the action fails.
+  if ((a.type === 'click' || a.type === 'drag' || a.type === 'scroll') && a.park) {
+    return `[HoverInput]::Park()\ntry {\n${winAct({ ...a, park: false })}} finally { [HoverInput]::Unpark() }\n`;
+  }
+  return winAct(a);
+}
+
+function winAct(a: InputAction): string {
   const pid = process.pid;
   switch (a.type) {
     case 'click':

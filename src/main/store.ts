@@ -95,7 +95,7 @@ export class Store {
         .slice(0, MAX_SAVED)
         .map((r) => ({ name: r.name.trim().slice(0, 60), text: r.text.trim().slice(0, 4000) }));
     }
-    for (const flag of ['dryRun', 'speak', 'showClicks'] as const) if (flag in clean && typeof clean[flag] !== 'boolean') delete clean[flag];
+    for (const flag of ['dryRun', 'speak', 'showClicks', 'ownPointer', 'addressedOnly'] as const) if (flag in clean && typeof clean[flag] !== 'boolean') delete clean[flag];
     if ('instructions' in clean) clean.instructions = typeof clean.instructions === 'string' ? clean.instructions.slice(0, MAX_INSTRUCTIONS) : '';
     this.settings = { ...this.settings, ...clean };
     writeAtomic(path.join(this.dir, 'settings.json'), JSON.stringify(this.settings, null, 2));

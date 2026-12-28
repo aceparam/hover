@@ -94,6 +94,10 @@ class FakeSession implements ChatSession {
       await say(this.results?.map((r) => (r.isError ? `Failed: ${r.text}` : r.text)).join(' ') ?? '');
       return { stop: 'end', toolCalls: [] };
     }
+    // Heard through the microphone and plainly not meant for Hover: lets it pass.
+    if (this.lastUser === 'did you see the game last night' && opts.tools.some((t) => t.name === 'not_for_me')) {
+      return { stop: 'tools', toolCalls: [{ id: 'n1', name: 'not_for_me', input: {} }] };
+    }
     // Shows where something is without touching it.
     if (this.lastUser === 'where is the green square?' && opts.tools.some((t) => t.name === 'point_out')) {
       if (this.phase++ === 0) {
