@@ -6,6 +6,8 @@
 #   - push a version tag (v1.2.3) that matches the version in package.json
 #   - Actions > Release > Run workflow on main: the release is named after the
 #     version in package.json, and publishing the draft creates the tag.
+# Run by hand with "skip_mac" ticked, the Mac build is left out and the draft has
+# no Mac files: for when GitHub has no Mac machine free.
 # A version that is already published is skipped, so the tag that publishing
 # creates does not build a second draft.
 name: Release
@@ -14,6 +16,11 @@ on:
   push:
     tags: ['v*']
   workflow_dispatch:
+    inputs:
+      skip_mac:
+        description: Leave out the Mac build (for when GitHub has no Mac machine free). The draft then has no Mac files.
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -48,7 +55,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [macos-latest, windows-latest, ubuntu-latest]
+        os: ${{ fromJSON(inputs.skip_mac && '["windows-latest","ubuntu-latest"]' || '["macos-latest","windows-latest","ubuntu-latest"]') }}
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v7
