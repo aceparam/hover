@@ -8,6 +8,10 @@
 #     version in package.json, and publishing the draft creates the tag.
 # Run by hand with "skip_mac" ticked, the Mac build is left out and the draft has
 # no Mac files: for when GitHub has no Mac machine free.
+# Mac files for a version published without them, in two steps: a run with
+# "mac_only" builds them from the version's tag and keeps them with the run;
+# then a maintainer starts a run with that run's number in "attach_mac_from_run",
+# which adds the files and their checksums to the published release.
 # A version that is already published is skipped, so the tag that publishing
 # creates does not build a second draft.
 name: Release
@@ -21,6 +25,14 @@ on:
         description: Leave out the Mac build (for when GitHub has no Mac machine free). The draft then has no Mac files.
         type: boolean
         default: false
+      mac_only:
+        description: Build only the Mac files for the version in package.json, which is already published. They are kept with the run, not added to the release.
+        type: boolean
+        default: false
+      attach_mac_from_run:
+        description: Number of a finished "mac_only" run. Adds its Mac files to the published release of this version. Nothing is built.
+        type: string
+        default: ''
 
 permissions:
   contents: read
@@ -32,6 +44,8 @@ jobs:
     runs-on: ubuntu-latest
     outputs:
       needed: ${{ steps.published.outputs.needed }}
+      attach: ${{ steps.published.outputs.attach }}
+      tag: ${{ steps.published.outputs.tag }}
     steps:
       - uses: actions/checkout@v7
         with:
@@ -40,14 +54,24 @@ jobs:
       - id: published
         run: |
           TAG="v$(jq -r .version package.json)"
-          if gh api "repos/$GITHUB_REPOSITORY/releases/tags/$TAG" --silent 2>/dev/null; then
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+          if gh api "repos/$GITHUB_REPOSITORY/releases/tags/$TAG" --silent 2>/dev/null; then PUBLISHED=true; else PUBLISHED=false; fi
+          NEEDED=false
+          ATTACH=false
+          if [ -n "$ATTACH_FROM" ] || [ "$MAC_ONLY" = true ]; then
+            if [ "$PUBLISHED" != true ]; then echo "::error::$TAG is not published yet: run the workflow without these options."; exit 1; fi
+            if [ -n "$ATTACH_FROM" ]; then ATTACH=true; else NEEDED=true; fi
+          elif [ "$PUBLISHED" = true ]; then
             echo "$TAG is already published: nothing to build."
-            echo "needed=false" >> "$GITHUB_OUTPUT"
           else
-            echo "needed=true" >> "$GITHUB_OUTPUT"
+            NEEDED=true
           fi
+          echo "needed=$NEEDED" >> "$GITHUB_OUTPUT"
+          echo "attach=$ATTACH" >> "$GITHUB_OUTPUT"
         env:
           GH_TOKEN: ${{ github.token }}
+          MAC_ONLY: ${{ inputs.mac_only }}
+          ATTACH_FROM: ${{ inputs.attach_mac_from_run }}
 
   build:
     needs: check
@@ -55,10 +79,13 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: ${{ fromJSON(inputs.skip_mac && '["windows-latest","ubuntu-latest"]' || '["macos-latest","windows-latest","ubuntu-latest"]') }}
+        os: ${{ fromJSON(inputs.mac_only && '["macos-latest"]' || inputs.skip_mac && '["windows-latest","ubuntu-latest"]' || '["macos-latest","windows-latest","ubuntu-latest"]') }}
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v7
+        with:
+          # Mac files for a published version are built from that version's tag, not from whatever main holds now.
+          ref: ${{ inputs.mac_only && needs.check.outputs.tag || '' }}
       - uses: actions/setup-node@v7
         with:
           node-version: 22
@@ -98,10 +125,11 @@ jobs:
             release/*.exe
             release/*.AppImage
           if-no-files-found: error
-          retention-days: 3
+          retention-days: ${{ inputs.mac_only && 14 || 3 }}
 
   draft:
     needs: build
+    if: ${{ !inputs.mac_only }}
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -122,3 +150,40 @@ jobs:
         run: gh release create "$TAG" files/* --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --draft --generate-notes --title "Hover ${TAG#v}"
         env:
           GH_TOKEN: ${{ github.token }}
+
+  # Adds Mac files built by an earlier "mac_only" run to the published release.
+  attach:
+    needs: check
+    if: needs.check.outputs.attach == 'true'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      actions: read
+    env:
+      GH_TOKEN: ${{ github.token }}
+      TAG: ${{ needs.check.outputs.tag }}
+      FROM_RUN: ${{ inputs.attach_mac_from_run }}
+    steps:
+      - name: The run must be a finished Mac build of this workflow
+        run: |
+          case "$FROM_RUN" in ''|*[!0-9]*) echo "::error::attach_mac_from_run must be a run number"; exit 1;; esac
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$FROM_RUN" --jq '"\(.path) \(.event) \(.conclusion)"' | tee run.txt
+          test "$(cat run.txt)" = ".github/workflows/release.yml workflow_dispatch success"
+      - uses: actions/download-artifact@v8
+        with:
+          name: hover-macos-latest
+          path: files
+          run-id: ${{ inputs.attach_mac_from_run }}
+          github-token: ${{ github.token }}
+      - name: Only this version's Mac files
+        run: |
+          cd files && ls -l
+          for f in *; do case "$f" in "Hover-${TAG#v}-mac-"*.dmg|"Hover-${TAG#v}-mac-"*.zip) ;; *) echo "::error::unexpected file $f"; exit 1;; esac; done
+          ls *.dmg *.zip
+      - name: Add them to the release, with their checksums
+        run: |
+          gh release download "$TAG" --repo "$GITHUB_REPOSITORY" --pattern SHA256SUMS.txt --dir old
+          grep -v -- '-mac-' old/SHA256SUMS.txt > SHA256SUMS.txt || true
+          (cd files && sha256sum *) >> SHA256SUMS.txt
+          sort -k2 -o SHA256SUMS.txt SHA256SUMS.txt && cat SHA256SUMS.txt
+          gh release upload "$TAG" files/* SHA256SUMS.txt --repo "$GITHUB_REPOSITORY" --clobber
