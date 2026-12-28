@@ -54,6 +54,8 @@ export interface Settings {
   testMode: boolean;
   /** Where test mode saves its reports. Empty: "Hover test reports" in Documents. */
   testReportFolder: string;
+  /** How quickly Hover acts: deliberate pauses before each action, fast waits less for the screen afterwards. */
+  actionSpeed: 'deliberate' | 'balanced' | 'fast';
   /** Standing preferences the user wrote for the model ("Use Outlook for email"). Sent with every request. */
   instructions: string;
   /** Show Hover as a small bar at the top of the screen instead of the full panel. */
@@ -82,6 +84,7 @@ export const DEFAULT_SETTINGS: Settings = {
   testMode: false,
   testReportFolder: '',
   instructions: '',
+  actionSpeed: 'balanced',
   showGuide: true,
   compact: true,
 };

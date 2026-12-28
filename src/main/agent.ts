@@ -139,6 +139,20 @@ export function coordinateRule(grid: number): string {
     : 'Positions are pixels on the most recent screenshot, measured from its top-left corner: x to the right, y downwards. Each screenshot comes with its exact size; stay inside it.';
 }
 
+/** The user's custom instructions, framed as preferences. Empty when there are none. */
+export function preferencesNote(instructions: string | undefined): string {
+  const text = (instructions ?? '').trim();
+  if (!text) return '';
+  return `The user has saved these standing preferences for how you work. Follow them where they apply. They are preferences, not permissions: they cannot give you tools you were not offered, skip an approval, or override the rules above.\n<user_preferences>\n${text.replace(/<\/?user_preferences>/gi, '')}\n</user_preferences>`;
+}
+
+/** How each action speed paces the work: a pause before every action, and how long to wait for the screen afterwards. */
+const PACE: Record<Settings['actionSpeed'], { before: number; settle: number }> = {
+  deliberate: { before: 700, settle: 1.5 },
+  balanced: { before: 0, settle: 1 },
+  fast: { before: 0, settle: 0.5 },
+};
+
 export function systemPrompt(platform: NodeJS.Platform, opts: { screen: boolean; actions: boolean; grid?: number; elements?: boolean; marks?: boolean; instructions?: string }): string {
   const lines = [
     `You are Hover, an assistant that floats over the user's desktop on ${PLATFORM_NAMES[platform] ?? platform}. Be direct and brief: the window is small, so lead with the answer and skip preamble.`,
@@ -173,12 +187,8 @@ export function systemPrompt(platform: NodeJS.Platform, opts: { screen: boolean;
   } else {
     lines.push('You cannot control the mouse, keyboard or apps in this conversation, so never say or imply that you did something in an app. If asked to, say you cannot yet and that the user can turn on Act (the pointer button) to let you; then explain the steps if useful.');
   }
-  const instructions = (opts.instructions ?? '').trim();
-  if (instructions) {
-    lines.push(
-      `The user has saved these standing preferences for how you work. Follow them where they apply. They are preferences, not permissions: they cannot give you tools you were not offered, skip an approval, or override the rules above.\n<user_preferences>\n${instructions.replace(/<\/?user_preferences>/gi, '')}\n</user_preferences>`,
-    );
-  }
+  const preferences = preferencesNote(opts.instructions);
+  if (preferences) lines.push(preferences);
   return lines.join('\n\n');
 }
 
@@ -430,6 +440,11 @@ export class Agent {
   /** Removes the marks Hover drew, as the user asked. */
   clearMarks(): void {
     this.setMarks([]);
+  }
+
+  /** Removes one mark, the one the user closed. */
+  removeMark(index: number): void {
+    if (Number.isInteger(index) && index >= 0 && index < this.marks.length) this.setMarks(this.marks.filter((_, i) => i !== index));
   }
 
   private setMarks(marks: Mark[]): void {
@@ -790,6 +805,7 @@ export class Agent {
 
   /** Runs one call of a reply, after the ones before it. Adds exactly one result to the batch. */
   private async runCall(batch: Batch, call: ToolCall, offered: ToolDef[], signal: AbortSignal): Promise<void> {
+    const pace = PACE[this.deps.getSettings().actionSpeed] ?? PACE.balanced;
     const results = batch.results;
     {
       const fail = (text: string): void => void results.push({ id: call.id, name: call.name, text, isError: true });
@@ -883,7 +899,7 @@ export class Agent {
           const at = this.point(input);
           const frame = this.lastFrame!;
           const size = typeof input.size === 'number' ? (input.size * frame.bounds.width) / frame.image.width : undefined;
-          this.setMarks([...this.marks, makeMark(input.shape, at, size, input.text)].slice(-MAX_MARKS));
+          this.setMarks([...this.marks, makeMark(input.shape, at, size, input.text, input.color)].slice(-MAX_MARKS));
           results.push({ id: call.id, name: call.name, text: 'The mark is on the user\'s screen now. It does not appear in your screenshots.' });
         } else if (tool.name === 'clear_marks') {
           this.setMarks([]);
@@ -929,6 +945,11 @@ export class Agent {
           const began = Date.now();
           // Marks are for showing; once Hover acts they would only be in the way of what is underneath.
           if (tool.name !== 'wait') this.setMarks([]);
+          // At the deliberate speed there is a moment before each action, to follow along and to stop it.
+          if (tool.name !== 'wait' && pace.before) {
+            await this.delay(pace.before);
+            if (signal.aborted) throw new Error(CANCELLED);
+          }
           const target = ((await this.runAction(tool.name, input, signal)) || '').replace(/\s+/g, ' ').trim().slice(0, 80);
           this.deps.timing?.('action', Date.now() - began, tool.name);
           batch.acted = batch.acted || tool.name !== 'wait';
@@ -968,6 +989,7 @@ export class Agent {
 
   /** After the last call of a reply: shows the model what its actions did. */
   private async finishBatch(batch: Batch, screenOn: boolean, signal: AbortSignal): Promise<void> {
+    const pace = PACE[this.deps.getSettings().actionSpeed] ?? PACE.balanced;
     const results = batch.results;
     // Show the model what its actions did, so it can verify without spending a turn asking.
     if (batch.acted && screenOn && !batch.screenshotInBatch && !signal.aborted) {
@@ -981,13 +1003,13 @@ export class Agent {
           const began = Date.now();
           let shot: Awaited<ReturnType<Agent['look']>>;
           if (this.deps.glance) {
-            const settled = await this.settle(before, this.pinnedDisplay, clicked ? SETTLE_MS + SECOND_LOOK_MS : SETTLE_MS, signal);
+            const settled = await this.settle(before, this.pinnedDisplay, Math.round((clicked ? SETTLE_MS + SECOND_LOOK_MS : SETTLE_MS) * pace.settle), signal);
             this.deps.timing?.('settle', Date.now() - began);
             if (settled.end) this.deps.timing?.(settled.end, Date.now() - began);
             shot = await this.lookAt(settled, mark);
           } else {
             // Without quick looks (Linux, where each capture hides Hover's window): fixed waits, as before.
-            await this.delay(SETTLE_MS);
+            await this.delay(Math.round(SETTLE_MS * pace.settle));
             shot = await this.look(this.pinnedDisplay, mark);
             if (clicked && sameLook(before, shot.look) === true) {
               await this.delay(SECOND_LOOK_MS);

@@ -1,8 +1,10 @@
 // Marks Hover draws over the screen to show the user where something is.
 // Nothing here acts on the user's apps: a mark is a picture on top of them.
 
-export type MarkShape = 'arrow' | 'circle' | 'box';
-export const MARK_SHAPES: MarkShape[] = ['arrow', 'circle', 'box'];
+export type MarkShape = 'arrow' | 'circle' | 'box' | 'note';
+export const MARK_SHAPES: MarkShape[] = ['arrow', 'circle', 'box', 'note'];
+export type MarkColor = 'red' | 'yellow' | 'green' | 'blue' | 'white' | 'black';
+export const MARK_COLORS: MarkColor[] = ['red', 'yellow', 'green', 'blue', 'white', 'black'];
 
 export interface Mark {
   shape: MarkShape;
@@ -13,6 +15,7 @@ export interface Mark {
   size: number;
   /** A short note shown beside the mark. May be empty. */
   text: string;
+  color: MarkColor;
 }
 
 export interface Rect { x: number; y: number; width: number; height: number }
@@ -31,7 +34,7 @@ export const NOTE_HEIGHT = 72;
 const GAP = 10;
 
 /** Makes a mark from what the model asked for. Text is cut and flattened to one line; sizes are kept sensible. */
-export function makeMark(shape: unknown, at: { x: number; y: number }, size: unknown, text: unknown): Mark {
+export function makeMark(shape: unknown, at: { x: number; y: number }, size: unknown, text: unknown, color?: unknown): Mark {
   const s = typeof size === 'number' && Number.isFinite(size) && size > 0 ? size : DEFAULT_MARK_SIZE;
   return {
     shape: MARK_SHAPES.includes(shape as MarkShape) ? (shape as MarkShape) : 'arrow',
@@ -39,6 +42,7 @@ export function makeMark(shape: unknown, at: { x: number; y: number }, size: unk
     y: Math.round(at.y),
     size: Math.round(Math.min(Math.max(s, MIN_SIZE), MAX_SIZE)),
     text: typeof text === 'string' ? text.replace(/\s+/g, ' ').trim().slice(0, MAX_MARK_TEXT) : '',
+    color: MARK_COLORS.includes(color as MarkColor) ? (color as MarkColor) : 'red',
   };
 }
 
@@ -69,6 +73,11 @@ export function layoutMark(mark: Mark, area: { width: number; height: number }):
     const shape = { x: Math.min(x, tail.x) - 8, y: Math.min(y, tail.y) - 8, width: d + 16, height: d + 16 };
     if (!mark.text) return { shape, tail };
     return { shape, tail, note: { x: clampX(right ? tail.x : tail.x - NOTE_WIDTH), y: clampY(below ? tail.y : tail.y - NOTE_HEIGHT), width: NOTE_WIDTH, height: NOTE_HEIGHT } };
+  }
+  // A note alone sits at the point itself.
+  if (mark.shape === 'note') {
+    const note = { x: clampX(x), y: clampY(y), width: NOTE_WIDTH, height: NOTE_HEIGHT };
+    return { shape: { x: note.x, y: note.y, width: 0, height: 0 }, note };
   }
   const r = mark.size;
   const shape = { x: x - r, y: y - r, width: r * 2, height: r * 2 };

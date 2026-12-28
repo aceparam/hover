@@ -8,7 +8,7 @@ import { GoogleGenAI, type LiveServerMessage, Modality, type Session } from '@go
 import type { LiveEvent, LiveState, Settings } from '../shared/types';
 import type { ScreenFrame } from './actions/geometry';
 import { availableTools, type ToolDef, withGrid } from './actions/tools';
-import { type Agent, precisionRules } from './agent';
+import { type Agent, precisionRules, preferencesNote } from './agent';
 import type { ImageData, ToolCall, ToolResult } from './providers/types';
 
 export interface LiveDeps {
@@ -59,7 +59,7 @@ export function rankLiveModels(ids: string[]): string[] {
     });
 }
 
-export function livePrompt(platform: NodeJS.Platform, opts: { screen: boolean; actions: boolean }): string {
+export function livePrompt(platform: NodeJS.Platform, opts: { screen: boolean; actions: boolean; instructions?: string }): string {
   const lines = [
     `You are Hover, an assistant on the user's ${PLATFORM_NAMES[platform] ?? platform} computer. You hear the user live. The user reads your reply as text on screen and does not hear you. Keep replies very short: one or two sentences, no lists, no preamble.`,
     'Only respond to speech that is addressed to you. Stay silent for background conversation, people talking to each other, or audio from videos.',
@@ -85,6 +85,8 @@ export function livePrompt(platform: NodeJS.Platform, opts: { screen: boolean; a
   } else {
     lines.push('You cannot control the mouse, keyboard or apps right now, so never say or imply that you did something in an app. If asked to, say you cannot yet and that the user can turn on Act.');
   }
+  const preferences = preferencesNote(opts.instructions);
+  if (preferences) lines.push(preferences);
   return lines.join('\n\n');
 }
 
@@ -178,7 +180,7 @@ export class LiveSession {
         model,
         config: {
           responseModalities: [Modality.AUDIO],
-          systemInstruction: livePrompt(this.deps.platform, this.opened),
+          systemInstruction: livePrompt(this.deps.platform, { ...this.opened, instructions: settings.instructions }),
           ...(tools.length ? { tools: [{ functionDeclarations: tools.map((t) => ({ name: t.name, description: t.description, parametersJsonSchema: t.parameters })) }] } : {}),
           inputAudioTranscription: {},
           outputAudioTranscription: {},

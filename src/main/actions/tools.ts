@@ -53,11 +53,12 @@ export const TOOLS: ToolDef[] = [
     group: 'screen',
     needsCoordinates: true,
     description:
-      'Draw a mark on the user\'s screen at a point on the most recent screenshot, to show them where something is: an arrow to it, or a circle or box around it, with an optional short note beside it. Nothing is clicked or changed. Use it when the user asks where something is or how to do something themselves, and to label what you are explaining. Call it once per thing to show; the marks stay until the next request or until you call clear_marks.',
+      'Draw a mark on the user\'s screen at a point on the most recent screenshot, to show them where something is: an arrow to it, a circle or box around it, or a note alone, with an optional short note beside it. Nothing is clicked or changed. Use it when the user asks where something is or how to do something themselves, and to label what you are explaining. Call it once per thing to show; the marks stay until the next request or until you call clear_marks.',
     parameters: obj(
       {
         ...xy,
-        shape: { type: 'string', enum: ['arrow', 'circle', 'box'], description: 'Default arrow. Use circle or box to go around a control or an area.' },
+        shape: { type: 'string', enum: ['arrow', 'circle', 'box', 'note'], description: 'Default arrow. Use circle or box to go around a control or an area, and note to put text alone at that point.' },
+        color: { type: 'string', enum: ['red', 'yellow', 'green', 'blue', 'white', 'black'], description: 'Default red. Use another when the user asks for one or red would not show.' },
         size: { type: 'integer', description: 'For circle and box: half its width in screenshot pixels, so that it goes around the thing. Default 28.' },
         text: { type: 'string', description: 'Optional note shown beside the mark, a few words (for example "Click here first"). At most 140 characters.' },
       },

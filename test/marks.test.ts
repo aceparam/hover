@@ -5,7 +5,7 @@ const area = { width: 1280, height: 720 };
 
 describe('marks', () => {
   it('cleans what the model asked for', () => {
-    expect(makeMark('star', { x: 10.4, y: 20.6 }, -5, 42)).toEqual({ shape: 'arrow', x: 10, y: 21, size: 28, text: '' });
+    expect(makeMark('star', { x: 10.4, y: 20.6 }, -5, 42)).toEqual({ shape: 'arrow', x: 10, y: 21, size: 28, text: '', color: 'red' });
     expect(makeMark('box', { x: 1, y: 2 }, 100000, 'a'.repeat(500)).size).toBe(400);
     expect(makeMark('box', { x: 1, y: 2 }, 1, 'x').size).toBe(10);
     expect(makeMark('circle', { x: 1, y: 2 }, 30, ` line one\n\tline two `).text).toBe('line one line two');
@@ -13,7 +13,7 @@ describe('marks', () => {
   });
 
   it('keeps the note inside the display wherever the point is', () => {
-    for (const shape of ['arrow', 'circle', 'box'] as const) {
+    for (const shape of ['arrow', 'circle', 'box', 'note'] as const) {
       for (const [x, y] of [[0, 0], [1279, 0], [0, 719], [1279, 719], [640, 360], [1270, 360], [640, 710]] as const) {
         const note = layoutMark(makeMark(shape, { x, y }, 30, 'note'), area).note!;
         expect(note.x).toBeGreaterThanOrEqual(0);

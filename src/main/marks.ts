@@ -1,6 +1,6 @@
 // The see-through window Hover draws its marks in. It sits over one display, takes no
 // clicks or keys, and shows only what the bundled page draws from the marks it is sent.
-import { BrowserWindow, screen } from 'electron';
+import { BrowserWindow, ipcMain, screen } from 'electron';
 import path from 'node:path';
 import { coveredRects, type Mark } from '../shared/marks';
 
@@ -8,7 +8,24 @@ export class MarkOverlay {
   private win: BrowserWindow | null = null;
   private ready = false;
   private shown: Mark[] = [];
+  /** For each mark shown, its place in the list that was asked for. */
+  private places: number[] = [];
   private hidden = true;
+  /** A mark's own X only works where the window can hand clicks through and still see the pointer. */
+  private readonly closable = process.platform === 'win32' || process.platform === 'darwin';
+
+  /** onRemove is called with a mark's place in the list when the user closes that mark. */
+  constructor(onRemove: (index: number) => void) {
+    const mine = (e: Electron.IpcMainEvent): boolean => Boolean(this.win && !this.win.isDestroyed() && e.sender === this.win.webContents);
+    ipcMain.on('hover:marks-interactive', (e, on: unknown) => {
+      if (mine(e) && this.closable) this.win!.setIgnoreMouseEvents(on !== true, { forward: true });
+    });
+    ipcMain.on('hover:marks-remove', (e, index: unknown) => {
+      if (!mine(e) || typeof index !== 'number' || !Number.isInteger(index)) return;
+      const place = this.places[index];
+      if (place !== undefined) onRemove(place);
+    });
+  }
 
   /** Shows these marks (desktop points) on the display the newest one is on. An empty list removes them. */
   show(marks: Mark[]): void {
@@ -16,7 +33,8 @@ export class MarkOverlay {
     const newest = marks[marks.length - 1]!;
     const bounds = screen.getDisplayNearestPoint({ x: newest.x, y: newest.y }).bounds;
     const inside = (m: Mark): boolean => m.x >= bounds.x && m.x < bounds.x + bounds.width && m.y >= bounds.y && m.y < bounds.y + bounds.height;
-    this.shown = marks.filter(inside).map((m) => ({ ...m, x: m.x - bounds.x, y: m.y - bounds.y }));
+    this.places = marks.map((_, i) => i).filter((i) => inside(marks[i]!));
+    this.shown = this.places.map((i) => ({ ...marks[i]!, x: marks[i]!.x - bounds.x, y: marks[i]!.y - bounds.y }));
     const win = this.window();
     win.setBounds(bounds);
     // Where a window cannot be see-through (X11 without a compositor) only the marks themselves are kept.
@@ -29,9 +47,11 @@ export class MarkOverlay {
 
   clear(): void {
     this.shown = [];
+    this.places = [];
     this.hidden = true;
     if (!this.win || this.win.isDestroyed()) return;
     this.send();
+    this.win.setIgnoreMouseEvents(true, this.closable ? { forward: true } : undefined);
     this.win.hide();
   }
 
@@ -54,7 +74,7 @@ export class MarkOverlay {
   private protect = true;
 
   private send(): void {
-    if (this.ready && this.win && !this.win.isDestroyed()) this.win.webContents.send('hover:marks', this.shown);
+    if (this.ready && this.win && !this.win.isDestroyed()) this.win.webContents.send('hover:marks', this.shown, this.closable);
   }
 
   private window(): BrowserWindow {
@@ -82,7 +102,7 @@ export class MarkOverlay {
       },
     });
     // Clicks and keys go straight through to the app underneath.
-    w.setIgnoreMouseEvents(true);
+    w.setIgnoreMouseEvents(true, this.closable ? { forward: true } : undefined);
     w.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true });
     w.setContentProtection(this.protect);
     w.webContents.on('will-navigate', (e) => e.preventDefault());

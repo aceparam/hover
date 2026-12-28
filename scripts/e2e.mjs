@@ -266,6 +266,13 @@ app.whenReady().then(() => {
         assert.ok(Math.abs(offX) <= 4 && Math.abs(offY) <= 4, `the mark is ${offX},${offY} points from the centre of the square`);
         assert.ok(!fs.existsSync(report), 'marking does not click');
         assert.equal(await page.locator('.approve').count(), 0, 'marking asks for no approval');
+        // Closing one mark from the overlay itself removes it (the X asks for exactly this).
+        await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows().find((x) => x.webContents.getURL().endsWith('overlay.html')).webContents.executeJavaScript('window.hoverMarks.remove(0)'));
+        for (let i = 0; i < 30 && (await overlay())?.visible; i++) await new Promise((r) => setTimeout(r, 100));
+        assert.equal((await overlay())?.visible, false, 'closing the only mark removes it');
+        await send('where is the green square?');
+        await lastAssistant().filter({ hasText: /Marked it\./ }).waitFor({ timeout: 60_000 });
+        for (let i = 0; i < 30 && !(await overlay())?.visible; i++) await new Promise((r) => setTimeout(r, 100));
         await page.click('#clear-marks');
         for (let i = 0; i < 30 && (await overlay())?.visible; i++) await new Promise((r) => setTimeout(r, 100));
         assert.equal((await overlay())?.visible, false, 'Clear marks removes them');
@@ -273,7 +280,13 @@ app.whenReady().then(() => {
         step(`asked where something is, Hover circles it on the screen ${Math.max(Math.abs(offX), Math.abs(offY))} points from its centre with a note, without clicking or asking, and Clear marks removes it`);
         await page.evaluate(() => window.hover.updateSettings({ screenAccess: true, actionsEnabled: true }));
         await send('click the green square');
+        // While Hover works with Act on, Esc is its stop key (twice within a second); afterwards the key is given back.
+        const escWhileBusy = await app.evaluate(({ globalShortcut }) => globalShortcut.isRegistered('Escape'));
         await lastAssistant().filter({ hasText: /Clicked it\.|cannot see|Not done/ }).waitFor({ timeout: 60_000 });
+        await waitFor(async () => !(await page.evaluate(() => window.hover.getState())).busy, 'the turn to end');
+        const escAfter = await app.evaluate(({ globalShortcut }) => globalShortcut.isRegistered('Escape'));
+        assert.equal(escWhileBusy, true, 'Esc is watched while Hover is acting');
+        assert.equal(escAfter, false, 'Esc is given back when Hover has finished');
         const said = await lastAssistant().innerText();
         assert.match(said, /Clicked it\./, `the stand-in model said: ${said}`);
         const trail = async () => {
@@ -545,7 +558,12 @@ $p = 0; [void][W.F]::GetWindowThreadProcessId([W.F]::GetForegroundWindow(), [ref
   await page.evaluate(() => window.hover.updateSettings({ instructions: 'x'.repeat(5000) }));
   assert.equal((await page.evaluate(() => window.hover.getState())).settings.instructions.length, 2000, 'instructions are cut at 2000 characters');
   await page.evaluate(() => window.hover.updateSettings({ instructions: '' }));
-  step('custom instructions are saved as typed and kept to 2000 characters');
+  await page.selectOption('#action-speed', 'deliberate');
+  await waitFor(async () => (await page.evaluate(() => window.hover.getState())).settings.actionSpeed === 'deliberate', 'the action speed to be saved');
+  await page.evaluate(() => window.hover.updateSettings({ actionSpeed: 'warp' }));
+  assert.equal((await page.evaluate(() => window.hover.getState())).settings.actionSpeed, 'deliberate', 'an unknown speed is not saved');
+  await page.evaluate(() => window.hover.updateSettings({ actionSpeed: 'balanced' }));
+  step('custom instructions are saved as typed and kept to 2000 characters, and the action speed can be chosen');
 
   // A newer release is "found" (the test names it; nothing is fetched): the notice shows, and can be switched off.
   assert.equal(await page.locator('#update-link').count(), 0);

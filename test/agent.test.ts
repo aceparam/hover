@@ -1031,7 +1031,7 @@ describe('marks on the screen', () => {
     // The screenshot is 1000 wide for a display 2000 points wide: positions and sizes double.
     const h = harness({ screenAccess: true }, [point({ x: 100, y: 50, shape: 'circle', size: 20, text: '  Dark mode\nis here  ' }), end('It is marked.')]);
     await h.agent.send('where is dark mode?');
-    expect(h.shown.at(-1)).toEqual([{ shape: 'circle', x: 201, y: 101, size: 40, text: 'Dark mode is here' }]);
+    expect(h.shown.at(-1)).toEqual([{ shape: 'circle', x: 201, y: 101, size: 40, text: 'Dark mode is here', color: 'red' }]);
     expect(h.performed).toEqual([]);
     expect(h.events.some((e) => e.type === 'approval-request')).toBe(false);
     expect(h.events).toContainEqual({ type: 'marks', count: 1 });
@@ -1087,5 +1087,40 @@ describe('custom instructions', () => {
 
   it('add nothing when empty', () => {
     expect(systemPrompt('win32', { screen: true, actions: true, instructions: '   ' })).toBe(systemPrompt('win32', { screen: true, actions: true }));
+  });
+});
+
+describe('more of the marks', () => {
+  it('takes a colour and a note alone, and removes the one mark the user closes', async () => {
+    const h = harness({ screenAccess: true }, [
+      call({ name: 'point_out', input: { x: 10, y: 10, shape: 'note', color: 'blue', text: 'Step 1' } }),
+      call({ name: 'point_out', input: { x: 20, y: 20 } }),
+      end('ok'),
+    ]);
+    await h.agent.send('label it');
+    expect(h.shown.at(-1)).toMatchObject([{ shape: 'note', color: 'blue', text: 'Step 1' }, { shape: 'arrow', color: 'red' }]);
+    h.agent.removeMark(0);
+    expect(h.shown.at(-1)).toMatchObject([{ shape: 'arrow' }]);
+    h.agent.removeMark(5);
+    h.agent.removeMark(-1);
+    expect(h.shown.at(-1)).toHaveLength(1);
+    expect(h.events.filter((e) => e.type === 'marks').at(-1)).toEqual({ type: 'marks', count: 1 });
+  });
+});
+
+describe('action speed', () => {
+  const run = async (actionSpeed: Settings['actionSpeed']) => {
+    const h = harness({ actionsEnabled: true, actionSpeed }, [call({ name: 'press_keys', input: { keys: 'enter' } }), end('done')]);
+    const stop = h.approve('chat');
+    await h.agent.send('submit the form');
+    stop();
+    expect(h.performed).toHaveLength(1);
+    return h.log.delays;
+  };
+
+  it('pauses before each action when deliberate, and not otherwise', async () => {
+    expect(await run('deliberate')).toContain(700);
+    expect(await run('balanced')).not.toContain(700);
+    expect(await run('fast')).not.toContain(700);
   });
 });

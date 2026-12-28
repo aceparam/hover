@@ -978,6 +978,22 @@ function renderSettings(): HTMLElement {
     h(
       'div',
       { class: 'card' },
+      h('div', { class: 'card-head' }, h('strong', {}, 'Action speed')),
+      h(
+        'div',
+        { class: 'row' },
+        (() => {
+          const select = h('select', { id: 'action-speed', onChange: () => void setSetting({ actionSpeed: select.value as AppState['settings']['actionSpeed'] }) }) as HTMLSelectElement;
+          select.append(h('option', { value: 'deliberate' }, 'Deliberate'), h('option', { value: 'balanced' }, 'Balanced'), h('option', { value: 'fast' }, 'Fast'));
+          select.value = s.actionSpeed;
+          return select;
+        })(),
+      ),
+      h('p', {}, 'Deliberate pauses before each click or key press, so you can follow along and stop it. Fast waits less for the screen after each action, which can miss a slow app. While Hover is acting, pressing Esc twice within a second stops it from any app.'),
+    ),
+    h(
+      'div',
+      { class: 'card' },
       h('div', { class: 'card-head' }, h('strong', {}, 'Custom instructions')),
       (() => {
         const box = h('textarea', { id: 'instructions', rows: '3', maxlength: String(MAX_INSTRUCTIONS), placeholder: 'For example: Use Outlook for email. Save downloads in Documents. Answer in Hindi.' }) as HTMLTextAreaElement;
