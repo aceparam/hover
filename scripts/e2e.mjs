@@ -248,7 +248,7 @@ app.whenReady().then(() => {
             const w = BrowserWindow.getAllWindows().find((x) => x.webContents.getURL().endsWith('overlay.html'));
             if (!w) return null;
             const drawn = await w.webContents.executeJavaScript(
-              `(() => { const c = document.querySelector('circle.mark'); const n = document.querySelector('.note'); return { pulse: document.body.dataset.pulse, count: document.body.dataset.marks, cx: c && Number(c.getAttribute('cx')), cy: c && Number(c.getAttribute('cy')), r: c && Number(c.getAttribute('r')), note: n && n.textContent }; })()`,
+              `(() => { const c = document.querySelector('circle.mark'); const n = document.querySelector('.note'); return { pointer: document.body.dataset.pointer, pulse: document.body.dataset.pulse, count: document.body.dataset.marks, cx: c && Number(c.getAttribute('cx')), cy: c && Number(c.getAttribute('cy')), r: c && Number(c.getAttribute('r')), note: n && n.textContent }; })()`,
             );
             return { visible: w.isVisible(), focused: w.isFocused(), bounds: w.getBounds(), drawn };
           });
@@ -282,10 +282,15 @@ app.whenReady().then(() => {
         const rings = process.platform === 'win32';
         await page.evaluate((showClicks) => window.hover.updateSettings({ screenAccess: true, actionsEnabled: true, showClicks }), rings);
         let ring = '';
+        let ownPointer = '';
+        // Where the user's pointer is before Hover acts: with a pointer of its own, Hover puts it back there.
+        const cursorBefore = await app.evaluate(({ screen }) => screen.getCursorScreenPoint());
         const watchRing = (async () => {
-          for (let i = 0; rings && i < 120 && !ring; i++) {
-            ring = (await overlay())?.drawn.pulse || '';
-            if (!ring) await new Promise((r) => setTimeout(r, 40));
+          for (let i = 0; rings && i < 120 && !(ring && ownPointer); i++) {
+            const seen = (await overlay())?.drawn;
+            ring ||= seen?.pulse || '';
+            ownPointer ||= seen?.pointer || '';
+            if (!(ring && ownPointer)) await new Promise((r) => setTimeout(r, 40));
           }
         })();
         await send('click the green square');
@@ -303,6 +308,13 @@ app.whenReady().then(() => {
           await new Promise((r) => setTimeout(r, 900));
           assert.equal((await overlay())?.visible, false, 'the ring goes away by itself');
           console.log(`ok - a ring showed where Hover clicked (${ring}) and went away`);
+          const [px, py] = ownPointer.split(',').map(Number);
+          assert.ok(ownPointer && Math.abs(px - 134) <= 4 && Math.abs(py - 234) <= 4, `Hover's own pointer should be shown at the click, about 134,234: got "${ownPointer}"`);
+          const cursorAfter = await app.evaluate(({ screen }) => screen.getCursorScreenPoint());
+          assert.ok(Math.abs(cursorAfter.x - cursorBefore.x) <= 2 && Math.abs(cursorAfter.y - cursorBefore.y) <= 2, `the user's pointer should be back where it was (${JSON.stringify(cursorBefore)}), it is at ${JSON.stringify(cursorAfter)}`);
+          assert.ok(Math.hypot(cursorBefore.x - 134, cursorBefore.y - 234) > 20, `the test needs the pointer to start away from the target: ${JSON.stringify(cursorBefore)}`);
+          assert.equal((await overlay())?.drawn.pointer, '', 'the pointer goes away when Hover has finished');
+          console.log(`ok - Hover's own pointer showed at the click (${ownPointer}) while the user's pointer stayed at ${cursorBefore.x},${cursorBefore.y}`);
         }
         await page.evaluate(() => window.hover.updateSettings({ showClicks: false }));
         const said = await lastAssistant().innerText();
@@ -688,6 +700,19 @@ $p = 0; [void][W.F]::GetWindowThreadProcessId([W.F]::GetForegroundWindow(), [ref
   await page.keyboard.press('Escape');
   assert.equal(await page.locator('#dry-run-note').count(), 0);
   step('a dry run lists the step, asks for nothing and does nothing');
+
+  // Heard through the microphone but not meant for Hover: the stand-in model lets it pass, and nothing is left of it.
+  await page.click('[aria-label="New chat"]');
+  await page.evaluate(() => window.hover.send('did you see the game last night', true));
+  await waitFor(async () => !(await page.evaluate(() => window.hover.getState())).busy, 'the heard words to be judged');
+  await new Promise((r) => setTimeout(r, 300));
+  assert.equal(await page.locator('.msg.user').count(), 0, 'words not meant for Hover leave nothing in the chat');
+  assert.deepEqual((await page.evaluate(() => window.hover.getState())).transcript, []);
+  // The same words typed are a message like any other.
+  await send('did you see the game last night');
+  await page.locator('.msg.user', { hasText: 'did you see the game last night' }).waitFor();
+  await waitFor(async () => !(await page.evaluate(() => window.hover.getState())).busy, 'the typed message to be answered');
+  step('words heard that are not meant for Hover leave no trace, while the same words typed are a message');
 
   // A saved request goes into the message box, and runs only when the user sends it.
   await page.click('#settings-btn');

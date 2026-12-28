@@ -2,7 +2,7 @@
 import { layoutMark, type Mark } from '../shared/marks';
 
 declare global {
-  interface Window { hoverMarks: { onMarks(cb: (marks: Mark[], closable: boolean, pulse: { x: number; y: number } | null) => void): void; interactive(on: boolean): void; remove(index: number): void } }
+  interface Window { hoverMarks: { onMarks(cb: (marks: Mark[], closable: boolean, pulse: { x: number; y: number } | null, cursor: { x: number; y: number } | null) => void): void; interactive(on: boolean): void; remove(index: number): void } }
 }
 
 const SVG = 'http://www.w3.org/2000/svg';
@@ -20,7 +20,27 @@ function draw(name: string, attrs: Record<string, string | number>, color: strin
   shapes.append(el(name, { ...attrs, class: 'halo' }), el(name, { ...attrs, class: `mark c-${color}` }));
 }
 
-function render(marks: Mark[], closable: boolean, pulse: { x: number; y: number } | null): void {
+const pointer = document.getElementById('pointer')!;
+let pointerShown = false;
+
+/** Hover's own pointer glides to where it acts; it is only moved here, never redrawn, so the glide is not cut short. */
+function movePointer(cursor: { x: number; y: number } | null): void {
+  if (!cursor) {
+    pointer.classList.remove('on');
+    pointerShown = false;
+    document.body.dataset.pointer = '';
+    return;
+  }
+  // The first time it appears where it is needed; after that it travels.
+  pointer.classList.toggle('glide', pointerShown);
+  pointer.style.transform = `translate(${cursor.x}px, ${cursor.y}px)`;
+  pointer.classList.add('on');
+  pointerShown = true;
+  document.body.dataset.pointer = `${cursor.x},${cursor.y}`;
+}
+
+function render(marks: Mark[], closable: boolean, pulse: { x: number; y: number } | null, cursor: { x: number; y: number } | null): void {
+  movePointer(cursor);
   window.hoverMarks.interactive(false);
   shapes.replaceChildren();
   notes.replaceChildren();

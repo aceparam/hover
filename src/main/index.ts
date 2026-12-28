@@ -549,6 +549,9 @@ function toDevice(action: InputAction): InputAction {
   return { ...action, ...point(action), toX: to.x, toY: to.y };
 }
 
+/** Whether the user's pointer is put back after each action (Windows, with Hover's own pointer on). */
+const parksPointer = (): boolean => process.platform === 'win32' && store.getSettings().ownPointer;
+
 async function performAction(action: InputAction): Promise<string | void> {
   if (process.platform === 'darwin' && action.type !== 'openApp' && !systemPreferences.isTrustedAccessibilityClient(false)) {
     throw new Error('Hover is not allowed to control this Mac yet. The user needs to enable it in System Settings → Privacy & Security → Accessibility.');
@@ -564,7 +567,12 @@ async function performAction(action: InputAction): Promise<string | void> {
     }
     // Hover's own Esc must reach the app, not Hover's stop key.
     if (ownEscape) globalShortcut.unregister('Escape');
-    const done = await perform(toDevice(action));
+    const pointing = action.type === 'click' || action.type === 'scroll' || action.type === 'drag';
+    const own = pointing && store.getSettings().ownPointer;
+    // Hover's own pointer goes to where it is about to act; on Windows the user's pointer is put back afterwards.
+    if (own) marks.pointer({ x: action.x, y: action.y });
+    const done = await perform(toDevice(own && parksPointer() ? { ...action, park: true } : action));
+    if (own && action.type === 'drag') marks.pointer({ x: action.toX, y: action.toY });
     if (action.type === 'click' && store.getSettings().showClicks) marks.flash({ x: action.x, y: action.y });
     return done;
   } finally {
@@ -755,13 +763,13 @@ function registerIpc(): void {
     if (E2E) console.error(`[draft] ${text}`);
     agent.prepare(text);
   });
-  handle('send', (text: unknown) => {
+  handle('send', (text: unknown, spoken: unknown) => {
     if (typeof text !== 'string') return;
     // A spoken request can arrive while Hover is hidden: show the reply without taking focus.
     if (win && !win.isVisible()) win.showInactive();
     // In live mode a typed message joins the live conversation.
     if (live.current === 'on') live.text(text.trim().slice(0, 8000));
-    else void agent.send(text);
+    else void agent.send(text, { spoken: spoken === true });
   });
   handle('stop', () => { live.stop(); agent.stop(); });
   handle('clearMarks', () => agent.clearMarks());
@@ -888,6 +896,7 @@ if (!app.requestSingleInstanceLock()) {
       emit: (event) => {
         logChatEvent(event);
         if (event.type === 'busy') {
+          if (!event.busy) marks.pointer(null);
           watchEscape(event.busy && store.getSettings().actionsEnabled);
           updateTrayMenu();
         }
@@ -907,6 +916,7 @@ if (!app.requestSingleInstanceLock()) {
       elements: screenTargets,
       cursor: () => screen.getCursorScreenPoint(),
       showMarks: (list) => marks.show(list),
+      parksPointer,
       paste: pasteText,
       timing: (what, ms, tool) => {
         diagnostics.log('timing', { what, ms, tool });
