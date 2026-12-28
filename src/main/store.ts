@@ -1,6 +1,7 @@
+import { cleanServerUrl } from './providers/compatible';
 import fs from 'node:fs';
 import path from 'node:path';
-import { DEFAULT_SETTINGS, MAX_INSTRUCTIONS, type ProviderId, type Settings } from '../shared/types';
+import { DEFAULT_SETTINGS, MAX_INSTRUCTIONS, MAX_SAVED, type ProviderId, type Settings } from '../shared/types';
 
 /** OAuth credentials from Sign in with ChatGPT. One record per registered client + account. */
 export interface OpenAIOAuthRecord {
@@ -86,6 +87,15 @@ export class Store {
       if (key in patch && patch[key] !== undefined) (clean as Record<string, unknown>)[key] = patch[key];
     }
     if ('actionSpeed' in clean && !['deliberate', 'balanced', 'fast'].includes(clean.actionSpeed as string)) delete clean.actionSpeed;
+    if ('customUrl' in clean) clean.customUrl = clean.customUrl === '' ? '' : cleanServerUrl(clean.customUrl) ?? this.settings.customUrl;
+    if ('saved' in clean) {
+      const list = Array.isArray(clean.saved) ? clean.saved : [];
+      clean.saved = list
+        .filter((r): r is { name: string; text: string } => typeof r === 'object' && r !== null && typeof r.name === 'string' && typeof r.text === 'string' && r.name.trim() !== '' && r.text.trim() !== '')
+        .slice(0, MAX_SAVED)
+        .map((r) => ({ name: r.name.trim().slice(0, 60), text: r.text.trim().slice(0, 4000) }));
+    }
+    for (const flag of ['dryRun', 'speak', 'showClicks'] as const) if (flag in clean && typeof clean[flag] !== 'boolean') delete clean[flag];
     if ('instructions' in clean) clean.instructions = typeof clean.instructions === 'string' ? clean.instructions.slice(0, MAX_INSTRUCTIONS) : '';
     this.settings = { ...this.settings, ...clean };
     writeAtomic(path.join(this.dir, 'settings.json'), JSON.stringify(this.settings, null, 2));

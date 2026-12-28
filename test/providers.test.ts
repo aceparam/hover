@@ -6,6 +6,7 @@ import { availableTools } from '../src/main/actions/tools';
 import { AnthropicProvider } from '../src/main/providers/anthropic';
 import { GoogleProvider, rankGeminiModels } from '../src/main/providers/google';
 import { OpenAIProvider } from '../src/main/providers/openai';
+import { CompatibleProvider, cleanServerUrl } from '../src/main/providers/compatible';
 import type { ChatSession, ImageData, StepResult, ToolCall } from '../src/main/providers/types';
 import { mockServer, sse, type MockServer } from './helpers';
 
@@ -346,5 +347,97 @@ describe('Gemini', () => {
     const session = new GoogleProvider('k', server.url).createSession('gemini-old', []);
     session.addUser('hi');
     await expect(run(session)).rejects.toThrow(/"gemini-old".*no longer available to new users/);
+  });
+});
+
+describe('OpenAI-compatible servers (Ollama, LM Studio, OpenRouter)', () => {
+  const chunk = (delta: any, finish_reason: string | null = null) => sse(null, { choices: [{ index: 0, delta, finish_reason }] });
+  const done = 'data: [DONE]\n\n';
+
+  it('sends chat completions with tools and the screenshot, and reads streamed text and tool calls', async () => {
+    server = await mockServer((req, n) => {
+      if (req.url.endsWith('/models')) return { json: { data: [{ id: 'qwen-vl' }, { id: 'llava' }, { id: 7 }] } };
+      return n === 2
+        ? {
+            sse: [
+              chunk({ role: 'assistant', content: 'On ' }),
+              chunk({ content: 'it.' }),
+              chunk({ tool_calls: [{ index: 0, id: 'c1', function: { name: 'type_text', arguments: '{"te' } }] }),
+              chunk({ tool_calls: [{ index: 0, function: { arguments: 'xt":"hi"}' } }] }),
+              chunk({ tool_calls: [{ index: 1, function: { name: 'press_keys', arguments: '{"keys":"enter"}' } }] }),
+              chunk({}, 'tool_calls'),
+              done,
+            ],
+          }
+        : { sse: [chunk({ content: 'All done.' }), chunk({}, 'stop'), done] };
+    });
+    const provider = new CompatibleProvider(server.url + '/v1', 'k-123');
+    expect(await provider.listModels()).toEqual([
+      { provider: 'custom', id: 'llava', label: 'llava' },
+      { provider: 'custom', id: 'qwen-vl', label: 'qwen-vl' },
+    ]);
+    const session = provider.createSession('qwen-vl', [{ role: 'user', text: 'earlier' }]);
+    session.addUser('type hi', image);
+
+    const first = await run(session);
+    expect(first.text).toBe('On it.');
+    expect(first.result.stop).toBe('tools');
+    expect(first.result.toolCalls).toEqual([
+      { id: 'c1', name: 'type_text', input: { text: 'hi' } },
+      { id: 'call_1', name: 'press_keys', input: { keys: 'enter' } },
+    ]);
+    expect(first.reported).toEqual(first.result.toolCalls);
+    const sent = server.requests[1]!;
+    expect(sent.url).toBe('/v1/chat/completions');
+    expect(sent.headers.authorization).toBe('Bearer k-123');
+    expect(sent.body.model).toBe('qwen-vl');
+    expect(sent.body.stream).toBe(true);
+    expect(sent.body.messages[0]).toEqual({ role: 'system', content: 'SYS' });
+    expect(sent.body.messages[1]).toEqual({ role: 'user', content: 'earlier' });
+    expect(sent.body.messages[2].content[1].image_url.url).toBe('data:image/jpeg;base64,/9j/AAAA');
+    expect(sent.body.tools.map((t: any) => t.function.name)).toEqual(tools.map((t) => t.name));
+
+    session.addToolResults([
+      { id: 'c1', name: 'type_text', text: 'Done.' },
+      { id: 'call_1', name: 'press_keys', text: 'No window took it.', isError: true, image },
+    ]);
+    const second = await run(session);
+    expect(second.text).toBe('All done.');
+    expect(second.result).toEqual({ stop: 'end', toolCalls: [] });
+    const history = server.requests[2]!.body.messages;
+    expect(history[3].tool_calls.map((c: any) => [c.id, c.function.name, c.function.arguments])).toEqual([['c1', 'type_text', '{"text":"hi"}'], ['call_1', 'press_keys', '{"keys":"enter"}']]);
+    expect(history[4]).toEqual({ role: 'tool', tool_call_id: 'c1', content: 'Done.' });
+    expect(history[5]).toEqual({ role: 'tool', tool_call_id: 'call_1', content: 'Error: No window took it.' });
+    expect(history[6].role).toBe('user');
+    expect(history[6].content[1].type).toBe('image_url');
+  });
+
+  it('needs no key for a local server, and puts back a conversation started on a guess', async () => {
+    server = await mockServer(() => ({ sse: [chunk({ content: 'ok' }), chunk({}, 'stop'), done] }));
+    const session = new CompatibleProvider(server.url).createSession('m', []);
+    session.addUser('one');
+    const undo = session.checkpoint();
+    session.addUser('guess');
+    await run(session);
+    undo();
+    await run(session);
+    expect(server.requests[0]!.headers.authorization).toBeUndefined();
+    expect(server.requests[1]!.body.messages.map((m: any) => m.content)).toEqual(['SYS', 'one']);
+  });
+
+  it('reports arguments that are not JSON, a refused key and a server that is not there in plain words', async () => {
+    server = await mockServer((_req, n) => (n === 1 ? { sse: [chunk({ tool_calls: [{ index: 0, id: 'x', function: { name: 'click', arguments: '{oops' } }] }), chunk({}, 'tool_calls'), done] } : { status: 401, json: { error: { message: 'bad key' } } }));
+    const provider = new CompatibleProvider(server.url);
+    const session = provider.createSession('m', []);
+    session.addUser('go');
+    expect((await run(session)).result.toolCalls).toEqual([{ id: 'x', name: 'click', input: undefined }]);
+    await expect(run(session)).rejects.toThrow(/did not accept the key/);
+    await expect(new CompatibleProvider('http://127.0.0.1:9').listModels()).rejects.toThrow(/Could not reach 127\.0\.0\.1:9/);
+  });
+
+  it('accepts only plain http(s) addresses', () => {
+    expect(cleanServerUrl(' http://localhost:11434/v1/ ')).toBe('http://localhost:11434/v1');
+    expect(cleanServerUrl('https://openrouter.ai/api/v1?x=1#y')).toBe('https://openrouter.ai/api/v1');
+    for (const bad of ['file:///etc/passwd', 'javascript:alert(1)', 'localhost:11434', 'http://user:pass@host/v1', '', 5]) expect(cleanServerUrl(bad)).toBeNull();
   });
 });

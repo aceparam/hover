@@ -153,7 +153,7 @@ const PACE: Record<Settings['actionSpeed'], { before: number; settle: number }> 
   fast: { before: 0, settle: 0.5 },
 };
 
-export function systemPrompt(platform: NodeJS.Platform, opts: { screen: boolean; actions: boolean; grid?: number; elements?: boolean; marks?: boolean; instructions?: string }): string {
+export function systemPrompt(platform: NodeJS.Platform, opts: { screen: boolean; actions: boolean; grid?: number; elements?: boolean; marks?: boolean; instructions?: string; dryRun?: boolean }): string {
   const lines = [
     `You are Hover, an assistant that floats over the user's desktop on ${PLATFORM_NAMES[platform] ?? platform}. Be direct and brief: the window is small, so lead with the answer and skip preamble.`,
   ];
@@ -187,10 +187,17 @@ export function systemPrompt(platform: NodeJS.Platform, opts: { screen: boolean;
   } else {
     lines.push('You cannot control the mouse, keyboard or apps in this conversation, so never say or imply that you did something in an app. If asked to, say you cannot yet and that the user can turn on Act (the pointer button) to let you; then explain the steps if useful.');
   }
+  if (opts.actions && opts.dryRun) {
+    lines.push(
+      'Dry run is on: the user wants to see what you would do before anything is done. Your action tools do nothing now. Call them exactly as you would, in order, so that each planned step is listed for the user; the screen will not change, so do not wait for results or look again between steps. When the plan depends on something you cannot see yet, say so. Finish with one line saying that nothing was done and that turning Dry run off in Settings lets you do it.',
+    );
+  }
   const preferences = preferencesNote(opts.instructions);
   if (preferences) lines.push(preferences);
   return lines.join('\n\n');
 }
+
+const DRY_RUN_RESULT = 'Dry run: this step was listed for the user and NOT performed. Nothing on screen has changed. Go on listing the remaining steps.';
 
 /** Most actions accepted in one reply. More than this is a plan made without looking; none of it runs. */
 const MAX_BATCH = 8;
@@ -509,7 +516,7 @@ export class Agent {
       // A draft of this very request may already be with the model; any other draft is discarded here.
       const draft = await this.takeDraft(trimmed);
       // A lone shortcut command ("scroll down", "undo") needs no model at all.
-      const instant = settings.fast && settings.actionsEnabled ? instantCommand(trimmed, this.deps.platform) : null;
+      const instant = settings.fast && settings.actionsEnabled && !settings.dryRun ? instantCommand(trimmed, this.deps.platform) : null;
       if (instant) {
         this.push({ kind: 'user', id: crypto.randomUUID(), text: trimmed, screenshot: false });
         const tools = availableTools({ screen: false, actions: true });
@@ -718,7 +725,7 @@ export class Agent {
 
     const toolOpts = { screen: screenOn, actions: settings.actionsEnabled, grid: this.grid, elements: screenOn && this.useElements };
     const tools = this.grid ? withGrid(availableTools(toolOpts), this.grid) : availableTools(toolOpts);
-    const system = systemPrompt(this.deps.platform, { ...toolOpts, marks: screenOn && Boolean(this.deps.showMarks), instructions: settings.instructions });
+    const system = systemPrompt(this.deps.platform, { ...toolOpts, marks: screenOn && Boolean(this.deps.showMarks), instructions: settings.instructions, dryRun: settings.dryRun });
     return {
       session,
       tools: quick ? [...tools, HAND_OVER] : tools,
@@ -844,6 +851,12 @@ export class Agent {
       }
       const input = call.input as ToolInput;
       const itemId = crypto.randomUUID();
+      // Dry run: the step is listed for the user and nothing is done. No approval, since nothing happens.
+      if (tool.group === 'action' && this.deps.getSettings().dryRun) {
+        this.push({ kind: 'tool', id: itemId, name: tool.name, summary: this.describe(tool.name, input), status: 'done', detail: 'Dry run: not done' });
+        results.push({ id: call.id, name: call.name, text: DRY_RUN_RESULT });
+        return;
+      }
       const needsApproval = tool.group === 'action' && tool.name !== 'wait' && !this.allowAllThisChat;
       const summary = this.describe(tool.name, input);
       this.push({ kind: 'tool', id: itemId, name: tool.name, summary, status: needsApproval ? 'pending' : 'running' });

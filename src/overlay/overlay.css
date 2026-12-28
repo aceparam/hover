@@ -8,3 +8,5 @@ html, body { margin: 0; width: 100%; height: 100%; overflow: hidden; background:
 .mark.c-red { stroke: #ff5a36; } .mark.c-yellow { stroke: #ffd60a; } .mark.c-green { stroke: #30d158; } .mark.c-blue { stroke: #3a8dff; } .mark.c-white { stroke: #ffffff; } .mark.c-black { stroke: #111111; }
 .note.c-red { border-color: #ff5a36; } .note.c-yellow { border-color: #ffd60a; } .note.c-green { border-color: #30d158; } .note.c-blue { border-color: #3a8dff; }
 .note.c-white { border-color: #ffffff; background: #ffffff; color: #111111; } .note.c-black { border-color: #111111; background: #111111; color: #ffffff; }
+.pulse { fill: none; stroke: #ff2fd0; stroke-width: 4; opacity: 0.9; animation: pulse 0.65s ease-out forwards; transform-box: fill-box; transform-origin: center; }
+@keyframes pulse { from { transform: scale(0.5); opacity: 1; } to { transform: scale(1.4); opacity: 0; } }

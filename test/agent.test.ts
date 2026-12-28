@@ -1124,3 +1124,29 @@ describe('action speed', () => {
     expect(await run('fast')).not.toContain(700);
   });
 });
+
+describe('dry run', () => {
+  it('lists each step and does none of them, without asking', async () => {
+    const h = harness({ actionsEnabled: true, dryRun: true }, [
+      call({ name: 'open_app', input: { name: 'Notes' } }),
+      call({ name: 'type_text', input: { text: 'hello' } }),
+      end('Nothing was done.'),
+    ]);
+    await h.agent.send('write hello in Notes');
+    expect(h.performed).toEqual([]);
+    expect(h.events.some((e) => e.type === 'approval-request')).toBe(false);
+    const cards = h.events.filter((e) => e.type === 'item' && e.item.kind === 'tool').map((e) => (e.type === 'item' && e.item.kind === 'tool' ? [e.item.status, e.item.detail] : []));
+    expect(cards).toEqual([['done', 'Dry run: not done'], ['done', 'Dry run: not done']]);
+    expect(h.log.results.flat().every((r) => /NOT performed/.test(r.text) && !r.isError)).toBe(true);
+    expect(h.log.systems[0]).toMatch(/Dry run is on/);
+  });
+
+  it('does not run a shortcut command either, and says nothing about dry runs when off', async () => {
+    const h = harness({ actionsEnabled: true, dryRun: true, fast: true }, [end('It would scroll down.')]);
+    await h.agent.send('scroll down');
+    expect(h.performed).toEqual([]);
+    const off = harness({ actionsEnabled: true }, [end('ok')]);
+    await off.agent.send('hello');
+    expect(off.log.systems[0]).not.toMatch(/Dry run/);
+  });
+});

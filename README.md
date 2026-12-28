@@ -2,7 +2,7 @@
 
 [![CI](https://github.com/aceparam/hover/actions/workflows/ci.yml/badge.svg)](https://github.com/aceparam/hover/actions/workflows/ci.yml) [![Licence: MIT](https://img.shields.io/badge/licence-MIT-blue.svg)](LICENSE) [![Latest release](https://img.shields.io/github/v/release/aceparam/hover?include_prereleases)](https://github.com/aceparam/hover/releases)
 
-**Tell your computer what to do, and watch it happen.** Hover is a free, open-source AI agent for Windows, macOS and Linux. It sees your screen, then clicks, types and opens apps for you, using your own Claude, GPT or Gemini model. It asks before every action, and it has no server of its own.
+**Tell your computer what to do, and watch it happen.** Hover is a free, open-source AI agent for Windows, macOS and Linux. It sees your screen, then clicks, types and opens apps for you, using your own Claude, GPT or Gemini model, or a local one. It asks before every action, and it has no server of its own.
 
 <!-- DEMO: once docs/demo.gif exists (see docs/demo/README.md), replace the image below with
 <img src="docs/demo.gif" width="720" alt="Hover doing a real task: ..." /> -->
@@ -117,6 +117,11 @@ API keys are billed per use by the provider, separately from any chat subscripti
 - **Test mode (Windows):** in Settings, off until you turn it on. When the PC has had no mouse or keyboard input for 10 minutes, Hover runs the self-test by itself, at most 4 times a day and 2 hours apart, and acts without asking during it, as with Allow all in this chat. Moving the mouse stops it. Each run uses your model like any request. Reports go to a folder you choose (by default Hover test reports in Documents); Hover sends them nowhere.
 - **Show me, don't do it:** with Screen on, ask where something is or how to do something yourself. Hover marks it on your screen with an arrow, circle or box and a short note. It can also put a note alone on the screen, in a colour you ask for. The marks go when you send the next message, press **Clear marks**, close one with its X (Windows and macOS), or Hover starts acting.
 - **Custom instructions:** in Settings, write preferences Hover should always follow ("Use Outlook for email", "Answer in Hindi"). They cannot switch on Screen or Act or skip an approval.
+- **Your own or a local model:** in Settings → Other models, give the address of any server that speaks the OpenAI chat format: Ollama or LM Studio on this computer (nothing leaves it), OpenRouter, or your own. A key is optional. Seeing the screen needs a model that takes pictures and acting needs one that calls tools; small local models click far less accurately than Claude, GPT or Gemini.
+- **Dry run:** in Settings. Hover lists the steps it would take and does none of them.
+- **Read replies aloud:** in Settings, off by default. Uses your system's own voices; while Hover speaks it does not listen.
+- **Saved requests:** in Settings, keep things you ask for often. **Use** puts one in the message box; nothing runs until you send it.
+- **Show where Hover clicks:** in Settings, off by default. A ring appears for a moment at each click (Windows and macOS).
 - **Action speed:** in Settings, **Deliberate** pauses before each click or key press so you can follow along, **Balanced** is the default, **Fast** waits less for the screen after each action.
 - **Stopping:** the Stop button, **Stop Hover** in the tray menu, moving the mouse, or pressing `Esc` twice within a second from any app while Hover is acting.
 - `Enter` sends, `Shift+Enter` adds a line, `Esc` hides Hover, `Ctrl+D` (`Cmd+D` on a Mac) switches between talking and typing.

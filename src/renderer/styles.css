@@ -235,3 +235,4 @@ footer { border-top: 1px solid var(--border); padding: 10px; }
 .bar .approve .btn { padding: 4px 9px; font-size: 12px; }
 .voice-note.recording { color: #d33; }
 .bar-more-item#bar-record svg { color: #d33; }
+.saved-row .saved-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
