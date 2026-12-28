@@ -66,6 +66,19 @@ export class CapturePicker {
     else this.quickPause = 2;
   }
 
+  /**
+   * Starts from what an earlier run of Hover measured on this computer, so the
+   * first screenshot after starting is already taken the quicker way. If the
+   * copy no longer works here, the usual fallback applies.
+   */
+  seed(avg: Partial<Record<CaptureMethod, unknown>>): void {
+    const ok = (v: unknown): v is number => typeof v === 'number' && Number.isFinite(v) && v > 0 && v < 60_000;
+    if (!ok(avg.quick) || !ok(avg.electron) || this.samples.quick || this.samples.electron) return;
+    this.avg = { quick: avg.quick, electron: avg.electron };
+    // Counted as measured, so the first copy of this run is averaged in rather than treated as the very first.
+    this.samples = { quick: 2, electron: 1 };
+  }
+
   averages(): Record<CaptureMethod, number | undefined> {
     return { ...this.avg };
   }

@@ -64,4 +64,28 @@ describe('CapturePicker', () => {
     p.fail('quick');
     for (let i = 0; i < 10; i++) expect(p.pick()).toBe('electron');
   });
+  it('starts from what an earlier run measured, so the first screenshot is already taken the quicker way', () => {
+    const p = new CapturePicker();
+    p.seed({ quick: 200, electron: 3000 });
+    expect(p.pick()).toBe('quick');
+    // The first copy of a run is slow while the helper starts; it does not send Hover back to Electron's way.
+    p.record('quick', 1200);
+    expect(p.pick()).toBe('quick');
+
+    const fastElectron = new CapturePicker();
+    fastElectron.seed({ quick: 200, electron: 60 });
+    expect(fastElectron.pick()).toBe('electron');
+  });
+
+  it('ignores remembered speeds that are not two sensible numbers, and falls back when the copy stops working', () => {
+    for (const bad of [{}, { quick: 200 }, { quick: 'fast', electron: 3000 }, { quick: -1, electron: 3000 }, { quick: 200, electron: Infinity }]) {
+      const p = new CapturePicker();
+      p.seed(bad);
+      expect(p.pick()).toBe('electron');
+    }
+    const p = new CapturePicker();
+    p.seed({ quick: 200, electron: 3000 });
+    for (let i = 0; i < 3; i++) p.fail('quick');
+    expect(p.pick()).toBe('electron');
+  });
 });

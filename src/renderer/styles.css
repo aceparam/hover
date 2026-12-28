@@ -106,7 +106,9 @@ main::-webkit-scrollbar-thumb, .sheet::-webkit-scrollbar-thumb, .menu-list::-web
 .tool.done .status { color: var(--ok); }
 .tool.denied .status, .tool.error .status { color: var(--err); }
 .tool.pending { border-color: var(--warn); }
-.tool .detail { margin-top: 4px; font-size: 12px; color: var(--err); }
+/* The line under an action says where it went ("In: Notepad"); it is only a problem, and red, when the action failed. */
+.tool .detail { margin-top: 4px; font-size: 12px; color: var(--text-dim); }
+.tool.error .detail, .tool.denied .detail { color: var(--err); }
 .approve { display: flex; gap: 6px; margin-top: 8px; flex-wrap: wrap; }
 .msg.error { color: var(--err); font-size: 13px; background: color-mix(in srgb, var(--err) 10%, transparent); padding: 7px 10px; border-radius: 10px; }
 .spinner { width: 12px; height: 12px; border: 2px solid var(--border); border-top-color: var(--accent); border-radius: 50%; animation: spin 0.8s linear infinite; flex: none; }

@@ -68,6 +68,11 @@ const picker = new CapturePicker();
 /** Set only by the end-to-end check, to take a screenshot one particular way. */
 let forced: CaptureMethod | null = null;
 
+/** Starts from the speeds an earlier run measured on this computer. */
+export function seedCaptureSpeeds(avg: Partial<Record<CaptureMethod, unknown>>): void {
+  picker.seed(avg);
+}
+
 /** How long each way of taking a screenshot has been taking, for the diagnostics log. */
 export function captureSpeeds(): Record<CaptureMethod, number | undefined> {
   return picker.averages();

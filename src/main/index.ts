@@ -6,7 +6,7 @@ import { inputControlStatus, listElements, onFocusResult, perform, releaseKeyboa
 import { Agent, type ScreenTarget } from './agent';
 import { OAuthError, OpenAIOAuth, signedOut } from './auth/openai-oauth';
 import { barBounds, BAR_MIN_HEIGHT } from './bar';
-import { captureLiveFrame, captureScreen, captureSpeeds, compareCaptures, glanceScreen } from './capture';
+import { captureLiveFrame, captureScreen, captureSpeeds, compareCaptures, glanceScreen, seedCaptureSpeeds } from './capture';
 import { DEMO_REQUEST, errorKind, formatReport, prepareFolder, SelfTestRecorder, testModeDue, type TestModeState, windowsJobs } from './selftest';
 import { LiveSession } from './live';
 import { FakeProvider } from './providers/fake';
@@ -483,6 +483,24 @@ async function screenTargets(): Promise<ScreenTarget[] | null> {
   });
 }
 
+const captureSpeedsFile = (): string => path.join(app.getPath('userData'), 'capture-speeds.json');
+let savedSpeeds = '';
+
+/**
+ * Keeps, between runs, how long each way of taking a screenshot takes on this
+ * computer (two numbers, nothing else). Without it every start begins with
+ * Electron's way, which on some computers takes seconds.
+ */
+function rememberCaptureSpeeds(speeds: { quick?: number; electron?: number }): void {
+  if (speeds.quick === undefined || speeds.electron === undefined) return;
+  // Rounded coarsely, so the file is rewritten only when the picture really changes.
+  const coarse = (ms: number): number => Number(ms.toPrecision(1));
+  const text = JSON.stringify({ quick: coarse(speeds.quick), electron: coarse(speeds.electron) });
+  if (text === savedSpeeds) return;
+  savedSpeeds = text;
+  fs.promises.writeFile(captureSpeedsFile(), text).catch(() => undefined);
+}
+
 /** Converts desktop points (DIPs) to what the platform's input API expects. */
 function toDevice(action: InputAction): InputAction {
   if (action.type !== 'click' && action.type !== 'scroll' && action.type !== 'drag') return action;
@@ -747,6 +765,11 @@ if (!app.requestSingleInstanceLock()) {
       decrypt: async (data) => (await safeStorage.decryptStringAsync(data)).result,
     });
     diagnostics = new Diagnostics(path.join(app.getPath('userData'), 'logs'), () => store.getSettings().diagnostics);
+    try {
+      seedCaptureSpeeds(JSON.parse(fs.readFileSync(captureSpeedsFile(), 'utf8')) as Record<string, unknown>);
+    } catch {
+      /* first run on this computer, or the file is unreadable: measure afresh */
+    }
     // How each keyboard hand-back went on Windows: kept, handed-back, refused or no-app. Never a window title.
     onFocusResult((result) => {
       diagnostics.log('focus', { result });
@@ -785,6 +808,7 @@ if (!app.requestSingleInstanceLock()) {
         if (what === 'step') {
           const speeds = captureSpeeds();
           if (speeds.quick !== undefined || speeds.electron !== undefined) diagnostics.log('capture-speeds', { quick: speeds.quick && Math.round(speeds.quick), electron: speeds.electron && Math.round(speeds.electron) });
+          rememberCaptureSpeeds(speeds);
         }
       },
       platform: process.platform,

@@ -196,6 +196,20 @@ $f.Controls.Add($t)
       // On Windows Hover reports which window received the keystrokes.
       if (process.platform === 'win32') await page.locator('.tool .detail', { hasText: 'Sent to: target' }).first().waitFor();
       step('approved actions really click, type and press keys in another app');
+      // The line under a finished action says where it went; it is red only when the action failed.
+      const colours = await page.evaluate(() => {
+        const err = getComputedStyle(document.documentElement).getPropertyValue('--err').trim();
+        const probe = document.createElement('span');
+        probe.style.color = err;
+        document.body.append(probe);
+        const red = getComputedStyle(probe).color;
+        probe.remove();
+        const of = (sel) => [...document.querySelectorAll(sel)].map((el) => getComputedStyle(el).color);
+        return { red, done: of('.tool.done .detail'), failed: of('.tool.error .detail, .tool.denied .detail') };
+      });
+      assert.ok(colours.done.every((c) => c !== colours.red), `a finished action's detail line is red: ${JSON.stringify(colours)}`);
+      assert.ok(colours.failed.every((c) => c === colours.red), `a failed action's detail line is not red: ${JSON.stringify(colours)}`);
+      step(`details of finished actions are not shown as errors (${colours.done.length} checked, ${colours.failed.length} failed ones red)`);
     } finally {
       term.kill();
     }
