@@ -4,7 +4,7 @@ import { LiveAudio } from './live-audio';
 import { ScreenRecorder } from './recorder';
 import { stripWakeWord } from './speech-segmenter';
 import { Voice, type VoiceState } from './voice';
-import { MAX_INSTRUCTIONS, PROVIDERS, type HoverApi, type AppState, type LiveEvent, type ChatEvent, type ConnectionStatus, type ModelInfo, type PermissionStatus, type ProviderId, type TranscriptItem } from '../shared/types';
+import { MAX_INSTRUCTIONS, PROVIDERS, type HoverApi, type LocalModels, type AppState, type LiveEvent, type ChatEvent, type ConnectionStatus, type ModelInfo, type PermissionStatus, type ProviderId, type TranscriptItem } from '../shared/types';
 
 declare global {
   interface Window {
@@ -968,6 +968,7 @@ function providerCard(provider: ProviderId): HTMLElement {
     };
     save.addEventListener('click', go);
     for (const el of [url, key]) el.addEventListener('keydown', (e) => e.key === 'Enter' && go());
+    card.append(localSetup());
     card.append(
       h('p', {}, 'Any server that speaks the OpenAI chat format: Ollama or LM Studio on this computer (nothing leaves it), OpenRouter, or your own. Give its address ending in /v1. Seeing the screen needs a model that takes pictures, and acting needs one that can call tools; small local models are much less accurate at clicking than Claude, GPT or Gemini.'),
       h('div', { class: 'row' }, url),
@@ -978,8 +979,101 @@ function providerCard(provider: ProviderId): HTMLElement {
   } else {
     card.append(h('p', {}, 'Gemini connects with an API key from Google AI Studio, which includes a free tier. Google offers no sign-in that brings a Gemini subscription into other apps. ', keyLink), keyRow(provider, 'AIza…'));
   }
+  // Once connected, another local model can still be downloaded and switched to.
+  if (provider === 'custom' && conn.method) card.append(localSetup());
   if (message) card.append(h('div', { class: `msg-line ${message.ok ? 'ok' : 'err'}` }, message.text));
   return card;
+}
+
+let localInfo: LocalModels | null = null;
+let localAsked = false;
+let localProgress: { name: string; status: string; percent: number | null; done: number; total: number } | null = null;
+let localNote: { text: string; ok: boolean } | null = null;
+let localName = '';
+
+async function refreshLocal(): Promise<void> {
+  localInfo = await api.localModels();
+  if (view === 'settings') render();
+}
+
+const gb = (bytes: number): string => `${(bytes / 1e9).toFixed(1)} GB`;
+
+/** Downloads a small model through Ollama and connects Hover to it, in one step. */
+function localSetup(): HTMLElement {
+  const box = h('div', { class: 'local-setup', id: 'local-setup' });
+  box.append(h('p', {}, h('strong', {}, 'Run a model on this computer. '), 'Hover has Ollama download a small model, then connects to it and selects it. Nothing you ask it leaves this computer. Small models are slower and make more mistakes than Claude, Gemini or GPT, especially at acting in apps.'));
+  if (!localAsked) {
+    localAsked = true;
+    void refreshLocal();
+  }
+  const info = localInfo;
+  if (!info) {
+    box.append(h('p', {}, 'Checking…'));
+    return box;
+  }
+  if (!info.running) {
+    box.append(
+      h('p', {}, 'Ollama, the free program that runs the model, is not running on this computer. Install it (or start it), then check again.'),
+      h('div', { class: 'row' }, h('button', { class: 'btn', id: 'local-get', onClick: () => api.openExternal(info.downloadPage) }, 'Get Ollama'), h('button', { class: 'btn', id: 'local-recheck', onClick: () => void refreshLocal() }, 'Check again')),
+    );
+    return box;
+  }
+  const busy = localProgress !== null || info.downloading !== null;
+  const have = new Set(info.installed.map((m) => m.name));
+  const choice = h('select', { id: 'local-choice' }) as HTMLSelectElement;
+  for (const sug of info.suggestions) {
+    const note = have.has(sug.name) ? 'already downloaded' : `${sug.gb} GB download`;
+    choice.append(h('option', { value: sug.name }, `${sug.name} · ${note}${sug.name === info.suggested ? ' · suggested for this computer' : ''}`));
+  }
+  for (const m of info.installed) if (!info.suggestions.some((sug) => sug.name === m.name)) choice.append(h('option', { value: m.name }, `${m.name} · already downloaded${m.bytes ? ` (${gb(m.bytes)})` : ''}`));
+  choice.append(h('option', { value: '' }, 'Another model…'));
+  const other = h('input', { type: 'text', id: 'local-name', placeholder: 'Name from ollama.com/library, for example qwen3-vl:4b', autocomplete: 'off', spellcheck: 'false' }) as HTMLInputElement;
+  const known = [...choice.options].some((o) => o.value === localName);
+  choice.value = localName && known ? localName : localName ? '' : info.suggested;
+  other.value = known ? '' : localName;
+  other.hidden = choice.value !== '';
+  choice.addEventListener('change', () => {
+    localName = choice.value;
+    other.hidden = choice.value !== '';
+    if (!other.hidden) other.focus();
+  });
+  other.addEventListener('input', () => (localName = other.value));
+  const go = h('button', { class: 'btn primary', id: 'local-go' }, 'Download and use') as HTMLButtonElement;
+  go.disabled = choice.disabled = other.disabled = busy;
+  go.addEventListener('click', async () => {
+    const name = (choice.value || other.value).trim();
+    if (!name) return;
+    localName = name;
+    localNote = null;
+    localProgress = { name, status: 'Starting', percent: null, done: 0, total: 0 };
+    render();
+    const res = await api.setUpLocalModel(name);
+    localProgress = null;
+    state.settings = res.settings;
+    state.connections = res.connections;
+    if (res.ok) {
+      const can = res.abilities ?? [];
+      const missing = [!can.includes('vision') && 'see the screen', !can.includes('tools') && 'act in apps or use Hover’s other tools'].filter(Boolean);
+      localNote = { ok: true, text: `${name} is ready and selected.${can.length && missing.length ? ` Ollama says this model cannot ${missing.join(' or ')}; it can still chat.` : ''}` };
+      modelCache.delete('custom');
+      await loadModels('custom', true);
+    } else if (res.error) localNote = { ok: false, text: res.error };
+    await refreshLocal();
+    render();
+  });
+  box.append(h('div', { class: 'row' }, choice), other, h('p', { class: 'hint' }, `This computer has ${info.ramGb} GB of memory. A model needs roughly its download size in free memory, and the download needs that much disk space.`));
+  if (info.replaces) box.append(h('p', { class: 'hint', id: 'local-replaces' }, `This replaces the server Hover is connected to now (${info.replaces}) and forgets its key.`));
+  if (localProgress) {
+    const p = localProgress;
+    const bar = h('progress', { id: 'local-progress', max: '100' }) as HTMLProgressElement;
+    if (p.percent !== null) bar.value = p.percent;
+    box.append(
+      h('div', { class: 'row' }, bar, h('button', { class: 'btn', id: 'local-cancel', onClick: () => api.cancelLocalModel() }, 'Cancel')),
+      h('p', { class: 'hint', id: 'local-status' }, `${p.status}${p.total ? ` · ${gb(p.done)} of ${gb(p.total)} (${p.percent}%)` : ''}`),
+    );
+  } else box.append(h('div', { class: 'row' }, go));
+  if (localNote) box.append(h('div', { class: `msg-line ${localNote.ok ? 'ok' : 'err'}`, id: 'local-note' }, localNote.text));
+  return box;
 }
 
 function permissionCards(): HTMLElement[] {
@@ -1332,6 +1426,16 @@ function onChatEvent(e: ChatEvent): void {
       state.busy = false;
       render();
       inputEl?.focus();
+      return;
+    case 'download':
+      if (localProgress) {
+        localProgress = e;
+        // Only the two changing parts are touched, so the list and the Cancel button stay usable.
+        const bar = document.getElementById('local-progress') as HTMLProgressElement | null;
+        const line = document.getElementById('local-status');
+        if (bar && e.percent !== null) bar.value = e.percent;
+        if (line) line.textContent = `${e.status}${e.total ? ` · ${gb(e.done)} of ${gb(e.total)} (${e.percent}%)` : ''}`;
+      }
       return;
     case 'remove':
       state.transcript = state.transcript.filter((i) => !e.ids.includes(i.id));

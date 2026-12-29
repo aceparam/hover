@@ -236,3 +236,8 @@ footer { border-top: 1px solid var(--border); padding: 10px; }
 .voice-note.recording { color: #d33; }
 .bar-more-item#bar-record svg { color: #d33; }
 .saved-row .saved-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.local-setup { border-bottom: 1px solid var(--line, rgba(128, 128, 128, 0.3)); margin-bottom: 12px; padding-bottom: 12px; }
+.local-setup select, .local-setup input[type='text'] { width: 100%; }
+.local-setup input[type='text'] { margin-top: 6px; }
+.local-setup progress { flex: 1; height: 10px; }
+.local-setup .hint { font-size: 12px; opacity: 0.75; margin: 6px 0; }
