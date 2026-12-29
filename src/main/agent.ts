@@ -352,6 +352,11 @@ export class Agent {
   private batchClick: { x: number; y: number } | undefined;
   /** Where Hover left the pointer, while no one else should have moved it. */
   private expectedCursor: { x: number; y: number } | undefined;
+  /**
+   * The quick model passed the last piece of work to the main model, so the next request
+   * starts with the main model. Cleared when the main model finishes a request without acting.
+   */
+  private mainNext = false;
   /** What is drawn over the screen now, in desktop points. */
   private marks: Mark[] = [];
   /** Long text that was last pasted, and whether the action now finishing was a paste. */
@@ -469,6 +474,7 @@ export class Agent {
   }
 
   newChat(): void {
+    this.mainNext = false;
     this.stop();
     this.setMarks([]);
     this.epoch++;
@@ -547,6 +553,9 @@ export class Agent {
       if (abort.signal.aborted) return;
       turn ??= await this.begin(trimmed, settings, spoken);
       const turnStart = this.transcript.length;
+      // Whether the main model had this request from its start, and whether anything was done in it.
+      const mainFromStart = this.mainNext;
+      let turnActed = false;
       for (const notice of turn.notices) this.push({ kind: 'error', id: crypto.randomUUID(), text: notice });
       this.push({ kind: 'user', id: crypto.randomUUID(), text: trimmed, screenshot: turn.screenshot });
 
@@ -616,11 +625,14 @@ export class Agent {
         if (result.note) this.push({ kind: 'error', id: crypto.randomUUID(), text: result.note });
         if (result.stop !== 'tools') {
           await interrupted();
+          // The work is over: a request answered without acting means the quick model can try the next one.
+          if (mainFromStart && !turnActed && !abort.signal.aborted) this.mainNext = false;
           return;
         }
 
         for (const call of result.toolCalls) if (!started.has(call.id)) start(call);
         await chain;
+        turnActed ||= batch.acted;
         // What was heard was not for Hover: it leaves no trace in the conversation, on screen or with the model.
         if (batch.notForMe && step === 0 && !batch.acted) {
           const gone = this.transcript.splice(turnStart).map((i) => i.id);
@@ -660,6 +672,7 @@ export class Agent {
     const main = turn.main;
     if (!main || !settings.model) return false;
     turn.main = undefined;
+    this.mainNext = true;
     turn.session.model = main.model;
     turn.tools = main.tools;
     turn.system = main.system;
@@ -691,7 +704,8 @@ export class Agent {
     const heard = spoken && settings.addressedOnly && !settings.wakeWord;
     if (!settings.model) throw new UserFacingError('Choose a model first: connect a provider in Settings, then pick a model.');
     const provider = this.deps.getProvider(settings.model.provider);
-    const quick = quickFor(settings);
+    // While the chat is in the middle of work the quick model passed on, it would only pass on again.
+    const quick = this.mainNext ? null : quickFor(settings);
     const modelId = quick ?? settings.model.id;
     const before = this.session;
     const epoch = this.epoch;
@@ -1293,7 +1307,8 @@ export class Agent {
   private async stillThere(target: ScreenTarget, id: number): Promise<{ x: number; y: number }> {
     const was = { x: target.x, y: target.y };
     if (this.listFresh || !this.useElements) return was;
-    await this.delay(150);
+    // A moment for the window to react to the action before; reading it takes a further quarter of a second.
+    await this.delay(50);
     const now = await this.readElements();
     if (!now) return was;
     const same = now.filter((el) => el.kind === target.kind && el.name === target.name);

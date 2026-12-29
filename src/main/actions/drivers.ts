@@ -372,17 +372,17 @@ public static class HoverInput {
     IntPtr root = MoveTo(x, y, hoverPid);
     Mouse(0x0002u, 0);
     try {
-      Thread.Sleep(80);
-      for (int i = 1; i <= 10; i++) {
-        SetCursorPos(x + (x2 - x) * i / 10, y + (y2 - y) * i / 10);
+      Thread.Sleep(60);
+      for (int i = 1; i <= 8; i++) {
+        SetCursorPos(x + (x2 - x) * i / 8, y + (y2 - y) * i / 8);
         Mouse(0x0001u, 0);
-        Thread.Sleep(15);
+        Thread.Sleep(12);
       }
-      Thread.Sleep(80);
+      Thread.Sleep(60);
     } finally {
       Mouse(0x0004u, 0);
     }
-    Thread.Sleep(50);
+    Thread.Sleep(30);
     if (Usable(root)) last = root;
     return root == IntPtr.Zero ? "" : Title(root);
   }
