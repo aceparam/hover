@@ -42,6 +42,37 @@ new WebSocketServer({ server: liveHttp }).on('connection', (ws) => {
   });
 });
 await new Promise((r) => liveHttp.listen(0, '127.0.0.1', r));
+// A stand-in for Ollama: it "downloads" a model in a few steps and then serves it.
+const ollama = { on: false, pulled: [], asked: [], release: null };
+const ollamaHttp = http.createServer((req, res) => {
+  let raw = '';
+  req.on('data', (c) => (raw += c));
+  req.on('end', async () => {
+    ollama.asked.push(req.url);
+    if (!ollama.on) return void res.destroy();
+    const body = raw ? JSON.parse(raw) : {};
+    const json = (value) => res.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify(value));
+    if (req.url === '/api/tags' || req.url === '/v1/models') {
+      return json(req.url === '/api/tags' ? { models: ollama.pulled.map((name) => ({ name, size: 1900000000 })) } : { data: ollama.pulled.map((id) => ({ id })) });
+    }
+    if (req.url === '/api/show') return json({ capabilities: ['completion', 'vision', 'tools'] });
+    if (req.url === '/api/pull') {
+      if (body.model === 'no-such-model') return void res.writeHead(200).end('{"error":"pull model manifest: file does not exist"}\n');
+      res.writeHead(200);
+      res.write('{"status":"pulling manifest"}\n{"status":"pulling aaa","digest":"sha256:aaa","total":2000000000,"completed":1000000000}\n');
+      // Held half-way until the test has seen the progress.
+      await new Promise((r) => (ollama.release = r));
+      ollama.pulled.push(body.model);
+      return void res.end('{"status":"pulling aaa","digest":"sha256:aaa","total":2000000000,"completed":2000000000}\n{"status":"success"}\n');
+    }
+    if (req.url === '/v1/chat/completions') {
+      res.writeHead(200, { 'content-type': 'text/event-stream' });
+      return void res.end('data: {"choices":[{"delta":{"content":"Hello from this computer."},"finish_reason":"stop"}]}\n\ndata: [DONE]\n\n');
+    }
+    res.writeHead(404).end('{}');
+  });
+});
+await new Promise((r) => ollamaHttp.listen(0, '127.0.0.1', r));
 const waitFor = async (check, what) => {
   for (let i = 0; i < 300; i++) {
     if (await check()) return;
@@ -59,7 +90,7 @@ const app = await electron.launch({
   // A recorded sentence stands in for the microphone.
   // HOVER_E2E_SCALE runs everything as on a high-DPI display (for example 2 for 200%).
   args: ['.', '--no-sandbox', ...(process.env.HOVER_E2E_SCALE ? [`--force-device-scale-factor=${process.env.HOVER_E2E_SCALE}`] : []), '--use-fake-device-for-media-stream', `--use-file-for-fake-audio-capture=${path.resolve('test/fixtures/speech.wav')}%noloop`],
-  env: { ...process.env, HOVER_E2E: '1', HOVER_E2E_FAKE: '1', HOVER_USER_DATA: path.join(tmp, 'data'), HOVER_E2E_LIVE_URL: `http://127.0.0.1:${liveHttp.address().port}` },
+  env: { ...process.env, HOVER_E2E: '1', HOVER_E2E_FAKE: '1', HOVER_USER_DATA: path.join(tmp, 'data'), HOVER_E2E_LIVE_URL: `http://127.0.0.1:${liveHttp.address().port}`, HOVER_E2E_OLLAMA: `http://127.0.0.1:${ollamaHttp.address().port}` },
 });
 let failed = false;
 // How long each part of a step took (model, action, settling after it, screenshot), summed up at the end.
@@ -680,6 +711,45 @@ $p = 0; [void][W.F]::GetWindowThreadProcessId([W.F]::GetForegroundWindow(), [ref
     } finally {
       local.close();
     }
+  }
+
+  // A model for this computer: Hover has Ollama download it, shows progress, connects to it and selects it.
+  {
+    const before = (await page.evaluate(() => window.hover.getState())).settings;
+    await page.locator('#local-get').waitFor();
+    assert.equal(await page.locator('#local-go').count(), 0, 'without Ollama running there is nothing to download with');
+    ollama.on = true;
+    await page.click('#local-recheck');
+    await page.locator('#local-go').waitFor();
+    const info = await page.evaluate(() => window.hover.localModels());
+    assert.equal(await page.inputValue('#local-choice'), info.suggested, 'the model that suits this computer is preselected');
+    // A name Ollama does not know: its own explanation is shown and nothing changes.
+    await page.selectOption('#local-choice', '');
+    await page.fill('#local-name', 'no-such-model');
+    await page.click('#local-go');
+    await page.locator('#local-note.err', { hasText: 'does not exist' }).waitFor();
+    assert.equal((await page.evaluate(() => window.hover.getState())).settings.customUrl, '');
+    await page.selectOption('#local-choice', 'qwen3-vl:2b');
+    await page.click('#local-go');
+    await page.locator('#local-status', { hasText: '1.0 GB of 2.0 GB (50%)' }).waitFor();
+    assert.equal(await page.locator('#local-progress').evaluate((el) => el.value), 50);
+    assert.equal((await page.evaluate(() => window.hover.getState())).settings.customUrl, '', 'nothing is connected until the download is complete');
+    ollama.release();
+    await page.locator('#local-note.ok', { hasText: 'qwen3-vl:2b is ready and selected.' }).waitFor();
+    const after = (await page.evaluate(() => window.hover.getState())).settings;
+    assert.deepEqual(after.model, { provider: 'custom', id: 'qwen3-vl:2b' });
+    assert.match(after.customUrl, /^http:\/\/127\.0\.0\.1:\d+\/v1$/);
+    await page.locator('[data-provider="custom"] .badge:not(.off)').waitFor();
+    await page.keyboard.press('Escape');
+    await page.click('[aria-label="New chat"]');
+    await send('hello local model');
+    await lastAssistant().filter({ hasText: 'Hello from this computer.' }).waitFor({ timeout: 30_000 });
+    await page.evaluate((s) => window.hover.updateSettings({ model: s.model }), before);
+    await page.click('#settings-btn');
+    await page.click('[data-provider="custom"] .btn.danger');
+    await page.locator('[data-provider="custom"] .badge.off').waitFor();
+    ollama.on = false;
+    step('a local model is downloaded with progress, connected and selected in one step, and then answers');
   }
 
   // Dry run: the step is listed, nothing is asked and nothing is done.

@@ -1,7 +1,9 @@
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { MarkOverlay } from './marks';
 import { cleanServerUrl } from './providers/compatible';
+import { cleanModelName, LOCAL_SUGGESTIONS, localStatus, modelAbilities, OLLAMA_DOWNLOAD, OLLAMA_URL, pullModel, suggestFor } from './localModels';
 import { DoublePress } from './escStop';
 import { app, BrowserWindow, clipboard, ClipboardItem, desktopCapturer, dialog, globalShortcut, ipcMain, Menu, nativeImage, net, powerMonitor, safeStorage, screen, shell, systemPreferences, Tray } from 'electron';
 import { PROVIDERS, type ApprovalDecision, type AppState, type ChatEvent, type PermissionStatus, type ProviderId, type Settings } from '../shared/types';
@@ -724,6 +726,66 @@ function registerIpc(): void {
       return { ok: false, error: err instanceof UserFacingError ? err.message : 'Could not reach that server.', connections: registry.status() };
     }
   });
+
+  // A stand-in for Ollama in tests, on this computer only.
+  const ollama = E2E && /^http:\/\/127\.0\.0\.1:\d+$/.test(process.env.HOVER_E2E_OLLAMA ?? '') ? process.env.HOVER_E2E_OLLAMA! : OLLAMA_URL;
+  let download: { name: string; abort: AbortController } | null = null;
+
+  handle('localModels', async () => {
+    const status = await localStatus(ollama);
+    const ramGb = Math.round(os.totalmem() / 2 ** 30);
+    const current = store.getSettings().customUrl;
+    return {
+      ...status,
+      suggestions: LOCAL_SUGGESTIONS.map(({ name, gb }) => ({ name, gb })),
+      suggested: suggestFor(ramGb),
+      ramGb,
+      downloading: download?.name ?? null,
+      replaces: current && current !== `${ollama}/v1` ? current : null,
+      downloadPage: OLLAMA_DOWNLOAD,
+    };
+  });
+
+  handle('setUpLocalModel', async (value: unknown) => {
+    const result = (ok: boolean, error?: string, abilities?: string[]) => ({ ok, error, abilities, settings: store.getSettings(), connections: registry.status() });
+    const name = cleanModelName(value);
+    if (!name) return result(false, 'That is not a model name. Use one from Ollama’s library, for example qwen3-vl:4b.');
+    if (download) return result(false, `${download.name} is still downloading.`);
+    const status = await localStatus(ollama);
+    if (!status.running) return result(false, 'Ollama is not running on this computer. Install or start it, then try again.');
+    const abort = new AbortController();
+    download = { name, abort };
+    try {
+      // Already there (with or without ":latest"): nothing to download.
+      if (!status.installed.some((m) => m.name === name || m.name === `${name}:latest`)) {
+        let last = '';
+        await pullModel(
+          name,
+          (p) => {
+            const percent = p.total ? Math.floor((p.done / p.total) * 100) : null;
+            // Ollama reports many times a second: only a change the user can see is passed on.
+            if (last === `${p.status} ${percent}`) return;
+            last = `${p.status} ${percent}`;
+            if (win && !win.isDestroyed()) win.webContents.send('hover:chat', { type: 'download', name, status: p.status, percent, done: p.done, total: p.total } satisfies ChatEvent);
+          },
+          abort.signal,
+          ollama,
+        );
+      }
+      store.updateSettings({ customUrl: `${ollama}/v1`, model: { provider: 'custom', id: name } });
+      // Ollama needs no key; one kept for another server is not sent to it.
+      await store.setApiKey('custom', undefined);
+      registry.invalidate('custom');
+      return result(true, undefined, await modelAbilities(name, ollama));
+    } catch (err) {
+      if (abort.signal.aborted) return result(false);
+      return result(false, err instanceof Error ? err.message.slice(0, 300) : 'The download failed.');
+    } finally {
+      download = null;
+    }
+  });
+
+  handle('cancelLocalModel', () => download?.abort.abort());
 
   handle('signInOpenAI', async () => {
     try {

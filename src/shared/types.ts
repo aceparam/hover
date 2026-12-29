@@ -122,12 +122,28 @@ export type TranscriptItem =
 export type ApprovalDecision = 'once' | 'chat' | 'deny';
 
 /** Events streamed from main to the renderer while a turn runs. */
+export interface LocalModels {
+  running: boolean;
+  installed: { name: string; bytes: number }[];
+  suggestions: { name: string; gb: number }[];
+  /** The suggestion that suits this computer's memory. */
+  suggested: string;
+  ramGb: number;
+  /** The name being downloaded right now, if any. */
+  downloading: string | null;
+  /** Another server Hover is connected to, which setting up a local model would replace. */
+  replaces: string | null;
+  downloadPage: string;
+}
+
 export type ChatEvent =
   | { type: 'item'; item: TranscriptItem }
   | { type: 'text-delta'; id: string; delta: string }
   | { type: 'tool-update'; id: string; status: Extract<TranscriptItem, { kind: 'tool' }>['status']; detail?: string }
   | { type: 'approval-request'; id: string; summary: string }
   | { type: 'busy'; busy: boolean }
+  /** Progress of a local model being downloaded; percent is null until the size is known. */
+  | { type: 'download'; name: string; status: string; percent: number | null; done: number; total: number }
   /** Takes items back out of the conversation: what was heard was not meant for Hover. */
   | { type: 'remove'; ids: string[] }
   /** How many marks Hover has drawn over the screen. */
@@ -182,6 +198,11 @@ export interface HoverApi {
   setApiKey(provider: ProviderId, key: string): Promise<{ ok: boolean; error?: string; connections: ConnectionStatus[] }>;
   /** Connects an OpenAI-compatible server by its address; the key may be empty for a local one. */
   setCustomServer(url: string, key: string): Promise<{ ok: boolean; error?: string; connections: ConnectionStatus[] }>;
+  /** What is needed to set up a model on this computer: whether Ollama is running, what it already has, and what to suggest. */
+  localModels(): Promise<LocalModels>;
+  /** Has Ollama download the model, then connects Hover to it and selects it. Progress arrives as 'download' events. */
+  setUpLocalModel(name: string): Promise<{ ok: boolean; error?: string; abilities?: string[]; settings: Settings; connections: ConnectionStatus[] }>;
+  cancelLocalModel(): Promise<void>;
   signInOpenAI(): Promise<{ ok: boolean; error?: string; connections: ConnectionStatus[] }>;
   cancelSignIn(): Promise<void>;
   disconnect(provider: ProviderId): Promise<{ connections: ConnectionStatus[]; note?: string }>;

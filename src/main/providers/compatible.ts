@@ -58,6 +58,8 @@ class CompatibleSession implements ChatSession {
   readonly provider = 'custom' as const;
   private messages: Message[] = [];
   private calls = 0;
+  /** The model refused tools once: it is not offered them again. */
+  private noTools = false;
 
   constructor(private base: string, private key: string | undefined, public model: string, seed: SeedMessage[]) {
     for (const m of seed) this.messages.push(m.role === 'user' ? { role: 'user', content: m.text } : { role: 'assistant', content: m.text });
@@ -102,9 +104,18 @@ class CompatibleSession implements ChatSession {
       model: this.model,
       stream: true,
       messages: [{ role: 'system', content: opts.system }, ...this.messages],
-      ...(opts.tools.length ? { tools: opts.tools.map((t) => ({ type: 'function', function: { name: t.name, description: t.description, parameters: t.parameters } })) } : {}),
+      ...(opts.tools.length && !this.noTools ? { tools: opts.tools.map((t) => ({ type: 'function', function: { name: t.name, description: t.description, parameters: t.parameters } })) } : {}),
     };
-    const res = await request(this.base, this.key, '/chat/completions', { method: 'POST', body: JSON.stringify(body), signal: opts.signal });
+    let res: Response;
+    try {
+      res = await request(this.base, this.key, '/chat/completions', { method: 'POST', body: JSON.stringify(body), signal: opts.signal });
+    } catch (err) {
+      // Some local models cannot call tools at all: they can still answer, so ask again without any.
+      if (!(err instanceof UserFacingError) || !opts.tools.length || !/does not support tools/i.test(err.message)) throw err;
+      this.noTools = true;
+      const { tools: _tools, ...plain } = body;
+      res = await request(this.base, this.key, '/chat/completions', { method: 'POST', body: JSON.stringify(plain), signal: opts.signal });
+    }
     if (!res.body) throw new UserFacingError(`${host(this.base)} sent no reply.`);
 
     let text = '';
