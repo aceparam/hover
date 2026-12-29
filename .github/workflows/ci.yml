@@ -60,10 +60,6 @@ jobs:
           enableCrossOsArchive: true
       - run: npm run models
       - run: npm test
-      - name: TEMPORARY one-off check that Ollama really installs
-        run: npx vitest run test/ollamaInstall.test.ts
-        env:
-          HOVER_REAL_OLLAMA: '1'
       - name: End-to-end (real app, screen capture, mouse and keyboard)
         run: |
           npm install --no-save playwright
