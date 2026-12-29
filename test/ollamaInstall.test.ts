@@ -74,13 +74,13 @@ describe('installing Ollama', () => {
     const unsigned = path.join(dir, 'unsigned.exe');
     fs.writeFileSync(unsigned, 'not a program');
     expect(await signedBy(unsigned)).toEqual({ ok: false, found: 'not validly signed' });
-    // A real, validly signed Windows program, but not Ollama's.
-    const other = await signedBy(path.join(process.env.SystemRoot ?? 'C:\\Windows', 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe'));
+    // A real program with a valid signature of its own, but not Ollama's: Node itself.
+    const other = await signedBy(process.execPath);
+    console.log(`node: ${JSON.stringify(other)}`);
     expect(other.ok).toBe(false);
-    expect(other.found).toMatch(/^signed by Microsoft/);
+    expect(other.found).toMatch(/^signed by \S/);
     // The same check passes when the signer is the one asked for.
-    const name = other.found.replace(/^signed by /, '');
-    expect((await signedBy(path.join(process.env.SystemRoot ?? 'C:\\Windows', 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe'), name)).ok).toBe(true);
+    expect((await signedBy(process.execPath, other.found.replace(/^signed by /, ''))).ok).toBe(true);
   }, 120_000);
 
   // The real thing, on request only (HOVER_REAL_OLLAMA=1): a 2 GB download and a real installation.
