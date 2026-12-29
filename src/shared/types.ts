@@ -134,6 +134,8 @@ export interface LocalModels {
   /** Another server Hover is connected to, which setting up a local model would replace. */
   replaces: string | null;
   downloadPage: string;
+  /** What Hover can do about Ollama not being installed: run its installer, open it for the user to finish, or nothing. */
+  install: 'run' | 'open' | null;
 }
 
 export type ChatEvent =
@@ -203,6 +205,8 @@ export interface HoverApi {
   /** Has Ollama download the model, then connects Hover to it and selects it. Progress arrives as 'download' events. */
   setUpLocalModel(name: string): Promise<{ ok: boolean; error?: string; abilities?: string[]; settings: Settings; connections: ConnectionStatus[] }>;
   cancelLocalModel(): Promise<void>;
+  /** Downloads Ollama's own installer and runs it (Windows) or opens it (macOS). Progress arrives as 'download' events. */
+  installOllama(): Promise<{ ok: boolean; error?: string; note?: string }>;
   signInOpenAI(): Promise<{ ok: boolean; error?: string; connections: ConnectionStatus[] }>;
   cancelSignIn(): Promise<void>;
   disconnect(provider: ProviderId): Promise<{ connections: ConnectionStatus[]; note?: string }>;

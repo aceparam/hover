@@ -1012,10 +1012,50 @@ function localSetup(): HTMLElement {
     return box;
   }
   if (!info.running) {
+    const installing = localProgress !== null;
+    const install = h('button', { class: 'btn primary', id: 'local-install' }, info.install === 'open' ? 'Download Ollama’s installer' : 'Install Ollama') as HTMLButtonElement;
+    install.addEventListener('click', async () => {
+      localNote = null;
+      localProgress = { name: 'Ollama', status: 'Starting', percent: null, done: 0, total: 0 };
+      render();
+      const res = await api.installOllama();
+      localProgress = null;
+      localNote = res.ok ? (res.note ? { ok: true, text: res.note } : null) : res.error ? { ok: false, text: res.error } : null;
+      await refreshLocal();
+      render();
+    });
     box.append(
-      h('p', {}, 'Ollama, the free program that runs the model, is not running on this computer. Install it (or start it), then check again.'),
-      h('div', { class: 'row' }, h('button', { class: 'btn', id: 'local-get', onClick: () => api.openExternal(info.downloadPage) }, 'Get Ollama'), h('button', { class: 'btn', id: 'local-recheck', onClick: () => void refreshLocal() }, 'Check again')),
+      h(
+        'p',
+        {},
+        'Ollama, the free program that runs the model, is not running on this computer. ',
+        info.install === 'run'
+          ? 'Hover can install it for you: it downloads Ollama’s own installer from ollama.com (a large download, about 2 GB), runs it only if Windows confirms it is signed by Ollama Inc., and you will see the installer’s progress window.'
+          : info.install === 'open'
+            ? 'Hover can download Ollama’s installer from ollama.com and open it; you then drag Ollama to Applications and open it once.'
+            : 'Install it (or start it), then check again.',
+      ),
     );
+    if (installing) {
+      const p = localProgress!;
+      const bar = h('progress', { id: 'local-progress', max: '100' }) as HTMLProgressElement;
+      if (p.percent !== null) bar.value = p.percent;
+      box.append(
+        h('div', { class: 'row' }, bar, h('button', { class: 'btn', id: 'local-cancel', onClick: () => api.cancelLocalModel() }, 'Cancel')),
+        h('p', { class: 'hint', id: 'local-status' }, `${p.status}${p.total ? ` · ${gb(p.done)} of ${gb(p.total)} (${p.percent}%)` : ''}`),
+      );
+    } else {
+      box.append(
+        h(
+          'div',
+          { class: 'row' },
+          info.install ? install : null,
+          h('button', { class: 'btn', id: 'local-get', onClick: () => api.openExternal(info.downloadPage) }, info.install ? 'Do it myself' : 'Get Ollama'),
+          h('button', { class: 'btn', id: 'local-recheck', onClick: () => void refreshLocal() }, 'Check again'),
+        ),
+      );
+    }
+    if (localNote) box.append(h('div', { class: `msg-line ${localNote.ok ? 'ok' : 'err'}`, id: 'local-note' }, localNote.text));
     return box;
   }
   const busy = localProgress !== null || info.downloading !== null;

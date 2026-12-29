@@ -18,6 +18,7 @@ const api: HoverApi = {
   localModels: invoke('localModels'),
   setUpLocalModel: invoke('setUpLocalModel'),
   cancelLocalModel: invoke('cancelLocalModel'),
+  installOllama: invoke('installOllama'),
   signInOpenAI: invoke('signInOpenAI'),
   cancelSignIn: invoke('cancelSignIn'),
   disconnect: invoke('disconnect'),

@@ -3,6 +3,8 @@ import os from 'node:os';
 import path from 'node:path';
 import { MarkOverlay } from './marks';
 import { cleanServerUrl } from './providers/compatible';
+import { downloadFile, installerFor, ollamaApp, runInstaller, signedBy, SIGNER } from './ollamaInstall';
+import { spawn } from 'node:child_process';
 import { cleanModelName, LOCAL_SUGGESTIONS, localStatus, modelAbilities, OLLAMA_DOWNLOAD, OLLAMA_URL, pullModel, suggestFor } from './localModels';
 import { DoublePress } from './escStop';
 import { app, BrowserWindow, clipboard, ClipboardItem, desktopCapturer, dialog, globalShortcut, ipcMain, Menu, nativeImage, net, powerMonitor, safeStorage, screen, shell, systemPreferences, Tray } from 'electron';
@@ -743,6 +745,7 @@ function registerIpc(): void {
       downloading: download?.name ?? null,
       replaces: current && current !== `${ollama}/v1` ? current : null,
       downloadPage: OLLAMA_DOWNLOAD,
+      install: installerFor(testInstaller ? 'win32' : process.platform)?.kind ?? null,
     };
   });
 
@@ -786,6 +789,67 @@ function registerIpc(): void {
   });
 
   handle('cancelLocalModel', () => download?.abort.abort());
+
+  // In tests the installer comes from a stand-in on this computer and is never run.
+  const testInstaller = E2E && /^http:\/\/127\.0\.0\.1:\d+$/.test(process.env.HOVER_E2E_OLLAMA ?? '') ? process.env.HOVER_E2E_OLLAMA! : null;
+
+  handle('installOllama', async () => {
+    const installer = installerFor(testInstaller ? 'win32' : process.platform);
+    if (!installer) return { ok: false, error: 'Hover cannot install Ollama on this system. Use the link to install it yourself.' };
+    if (download) return { ok: false, error: `${download.name} is still downloading.` };
+    if ((await localStatus(ollama)).running) return { ok: true };
+    const abort = new AbortController();
+    download = { name: 'Ollama', abort };
+    const dir = path.join(app.getPath('temp'), 'hover-ollama');
+    const file = path.join(dir, installer.file);
+    const tell = (status: string, done = 0, total = 0): void => {
+      if (win && !win.isDestroyed()) win.webContents.send('hover:chat', { type: 'download', name: 'Ollama', status, percent: total ? Math.floor((done / total) * 100) : null, done, total } satisfies ChatEvent);
+    };
+    try {
+      let last = -1;
+      await downloadFile(
+        testInstaller ? `${testInstaller}/download/${installer.file}` : installer.url,
+        file,
+        (p) => {
+          const percent = p.total ? Math.floor((p.done / p.total) * 100) : Math.floor(p.done / 2 ** 24);
+          if (percent === last) return;
+          last = percent;
+          tell(p.status, p.done, p.total);
+        },
+        abort.signal,
+        { extraSource: testInstaller ?? undefined },
+      );
+      if (testInstaller) return { ok: true, note: 'Downloaded.' };
+      if (installer.kind === 'open') {
+        // macOS checks the app's signature itself when it is first opened.
+        const failed = await shell.openPath(file);
+        return failed ? { ok: false, error: 'The installer was downloaded but could not be opened.' } : { ok: true, note: 'The installer is open: drag Ollama to Applications, open it once, then press Check again.' };
+      }
+      tell('Checking the installer');
+      const signature = await signedBy(file);
+      if (!signature.ok) {
+        await fs.promises.rm(file, { force: true });
+        return { ok: false, error: `The installer was not run: it should be signed by ${SIGNER}, but it is ${signature.found}.` };
+      }
+      tell('Installing Ollama');
+      await runInstaller(file);
+      await fs.promises.rm(file, { force: true });
+      tell('Starting Ollama');
+      // The installer starts Ollama; if it has not answered after a while, start it here.
+      for (let i = 0; i < 60 && !abort.signal.aborted; i++) {
+        if ((await localStatus(ollama)).running) return { ok: true, note: 'Ollama is installed and running.' };
+        const appFile = ollamaApp();
+        if (i === 10 && appFile && fs.existsSync(appFile)) spawn(appFile, [], { detached: true, stdio: 'ignore' }).unref();
+        await new Promise((r) => setTimeout(r, 1500));
+      }
+      return { ok: false, error: 'Ollama was installed but has not started. Open Ollama from the Start menu, then press Check again.' };
+    } catch (err) {
+      if (abort.signal.aborted) return { ok: false };
+      return { ok: false, error: err instanceof Error ? err.message.slice(0, 300) : 'Ollama could not be installed.' };
+    } finally {
+      download = null;
+    }
+  });
 
   handle('signInOpenAI', async () => {
     try {
