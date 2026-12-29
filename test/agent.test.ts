@@ -737,6 +737,7 @@ describe('quick model', () => {
       () => ({ stop: 'tools', toolCalls: [{ id: 'a', name: 'hand_over', input: {} }, { id: 'b', name: 'press_keys', input: { keys: 'enter' } }] }),
       end,
       end,
+      end,
     ]);
     await h.agent.send('do something long');
     expect(h.log.models).toEqual(['small', 'big']);
@@ -745,9 +746,19 @@ describe('quick model', () => {
     expect(h.performed).toEqual([]);
     expect(h.log.results[0]!.map((r) => Boolean(r.isError))).toEqual([false, true]);
     expect(h.events.some((e) => e.type === 'item' && e.item.kind === 'tool' && e.item.summary === 'Passed to big')).toBe(true);
-    // The next request starts on the quick model again.
+    // The chat is in the middle of work for the main model: the next request goes straight to it, with no hand-over to wait for.
+    await h.agent.send('now the next part');
+    expect(h.log.models).toEqual(['small', 'big', 'big']);
+    expect(h.log.tools[2]).not.toContain('hand_over');
+    // That request was answered without acting, so the quick model gets the one after.
     await h.agent.send('thanks');
-    expect(h.log.models).toEqual(['small', 'big', 'small']);
+    expect(h.log.models).toEqual(['small', 'big', 'big', 'small']);
+    // A new chat always starts on the quick model.
+    const fresh = harness({ ...quick, screenAccess: true, actionsEnabled: true }, [() => ({ stop: 'tools', toolCalls: [{ id: 'a', name: 'hand_over', input: {} }] }), end, end]);
+    await fresh.agent.send('do something long');
+    fresh.agent.newChat();
+    await fresh.agent.send('hello');
+    expect(fresh.log.models).toEqual(['small', 'big', 'small']);
   });
 
   it('moves to the main model when an action of the quick model fails, but not when the user declines', async () => {
