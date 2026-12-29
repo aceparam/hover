@@ -93,8 +93,12 @@ export function signedBy(file: string, signer = SIGNER): Promise<{ ok: boolean; 
   const script = '$s = Get-AuthenticodeSignature -LiteralPath $env:HOVER_CHECK_FILE; $o = ""; if ($s.SignerCertificate) { $o = $s.SignerCertificate.GetNameInfo([System.Security.Cryptography.X509Certificates.X509NameType]::SimpleName, $false) }; Write-Output ("{0}|{1}" -f $s.Status, $o)';
   return new Promise((resolve) => {
     // A module path left by a newer PowerShell stops Windows PowerShell from loading the signature check: it finds its own without one.
-    const { PSModulePath: _dropped, ...env } = process.env;
-    execFile('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', script], { env: { ...env, HOVER_CHECK_FILE: file }, timeout: 120_000, windowsHide: true }, (err, stdout, stderr) => {
+    // It is given its own (whatever the letter case of the inherited name).
+    const env: NodeJS.ProcessEnv = {};
+    for (const [key, value] of Object.entries(process.env)) if (key.toLowerCase() !== 'psmodulepath') env[key] = value;
+    const root = process.env.SystemRoot ?? process.env.windir ?? 'C:\\Windows';
+    env.PSModulePath = path.join(root, 'System32', 'WindowsPowerShell', 'v1.0', 'Modules');
+    execFile(path.join(root, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe'), ['-NoProfile', '-NonInteractive', '-Command', script], { env: { ...env, HOVER_CHECK_FILE: file }, timeout: 120_000, windowsHide: true }, (err, stdout, stderr) => {
       const [status = '', name = ''] = String(stdout).trim().split('|');
       if (err || !status) return resolve({ ok: false, found: `the signature could not be checked${stderr ? ` (${String(stderr).replace(/\s+/g, ' ').trim().slice(0, 160)})` : ''}` });
       resolve({ ok: status === 'Valid' && name === signer, found: status === 'Valid' ? `signed by ${name || 'an unnamed signer'}` : 'not validly signed' });
