@@ -49,7 +49,7 @@ const ollamaHttp = http.createServer((req, res) => {
   req.on('data', (c) => (raw += c));
   req.on('end', async () => {
     ollama.asked.push(req.url);
-    if (!ollama.on) return void res.destroy();
+    if (!ollama.on && !req.url.startsWith('/download/')) return void res.destroy();
     const body = raw ? JSON.parse(raw) : {};
     const json = (value) => res.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify(value));
     if (req.url === '/api/tags' || req.url === '/v1/models') {
@@ -64,6 +64,13 @@ const ollamaHttp = http.createServer((req, res) => {
       await new Promise((r) => (ollama.release = r));
       ollama.pulled.push(body.model);
       return void res.end('{"status":"pulling aaa","digest":"sha256:aaa","total":2000000000,"completed":2000000000}\n{"status":"success"}\n');
+    }
+    if (req.url === '/download/OllamaSetup.exe') {
+      // Served even while "Ollama" is not running: half, then the rest once the test has seen the progress.
+      res.writeHead(200, { 'content-type': 'application/octet-stream', 'content-length': 4000 });
+      res.write(Buffer.alloc(2000, 1));
+      await new Promise((r) => (ollama.release = r));
+      return void res.end(Buffer.alloc(2000, 2));
     }
     if (req.url === '/v1/chat/completions') {
       res.writeHead(200, { 'content-type': 'text/event-stream' });
@@ -718,6 +725,16 @@ $p = 0; [void][W.F]::GetWindowThreadProcessId([W.F]::GetForegroundWindow(), [ref
     const before = (await page.evaluate(() => window.hover.getState())).settings;
     await page.locator('#local-get').waitFor();
     assert.equal(await page.locator('#local-go').count(), 0, 'without Ollama running there is nothing to download with');
+    // Hover fetches Ollama's installer itself, with progress. (Here it comes from a stand-in and is never run.)
+    await page.click('#local-install');
+    await page.locator('#local-status', { hasText: 'Downloading Ollama' }).filter({ hasText: '(50%)' }).waitFor();
+    ollama.release();
+    await page.locator('#local-note.ok', { hasText: 'Downloaded.' }).waitFor();
+    const fetched = path.join(os.tmpdir(), 'hover-ollama', 'OllamaSetup.exe');
+    assert.equal(fs.statSync(fetched).size, 4000, 'the whole installer was saved');
+    assert.ok(!fs.existsSync(`${fetched}.part`));
+    fs.rmSync(fetched);
+    step('Ollama’s installer is downloaded with progress when the user asks for it');
     ollama.on = true;
     await page.click('#local-recheck');
     await page.locator('#local-go').waitFor();
