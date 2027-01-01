@@ -1006,7 +1006,7 @@ function providerCard(provider: ProviderId): HTMLElement {
     card.append(
       h('p', {}, 'Any server that speaks the OpenAI chat format: OpenRouter, LM Studio or Ollama on this computer (nothing leaves it), or your own. Pick one, or give an address ending in /v1. Seeing the screen needs a model that takes pictures, and acting needs one that can call tools; small local models are much less accurate at clicking than Claude, GPT or Gemini.'),
       presets,
-      preset ? h('p', { class: 'hint', id: 'custom-about' }, preset.about, ' ', preset.keyUrl ? h('button', { class: 'link', id: 'custom-key-link', onClick: () => api.openExternal(preset.keyUrl!) }, 'Get a key') : null) : null,
+      ...(preset ? [h('p', { class: 'hint', id: 'custom-about' }, preset.about, ' ', preset.keyUrl ? h('button', { class: 'link', id: 'custom-key-link', onClick: () => api.openExternal(preset.keyUrl!) }, 'Get a key') : null)] : []),
       h('div', { class: 'row' }, url),
       h('div', { class: 'row' }, key, save),
     );
