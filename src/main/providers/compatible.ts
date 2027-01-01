@@ -23,6 +23,24 @@ export function cleanServerUrl(value: unknown): string | null {
   }
 }
 
+/** OpenRouter's own address: it needs a key, and it can check one. */
+export const isOpenRouter = (base: string): boolean => {
+  try {
+    const h = new URL(base).hostname;
+    return h === 'openrouter.ai' || h.endsWith('.openrouter.ai');
+  } catch {
+    return false;
+  }
+};
+
+/** What servers say when the chosen model cannot take pictures (OpenRouter, LM Studio, Ollama, vLLM). */
+const NO_IMAGES = /image input|support(s|ing)? (images?|vision)|not (a )?(vision|multimodal)|missing data required for image/i;
+/** What servers say when the chosen model cannot call tools. */
+const NO_TOOLS = /does not support tools|support tool use|tool use is not supported|tools? (are|is) not supported/i;
+
+export const NO_IMAGES_MESSAGE = 'This model cannot take pictures, so it cannot see the screen. Pick a model that can (OpenRouter marks them as taking images, LM Studio as vision), or turn Screen off.';
+export const NO_TOOLS_NOTE = 'This model cannot use Hover’s tools, so it answered without looking or acting. Pick a model that can call tools to let Hover act.';
+
 const host = (base: string): string => {
   try {
     return new URL(base).host;
@@ -48,6 +66,7 @@ async function request(base: string, key: string | undefined, path: string, init
   } catch {
     /* no readable body */
   }
+  if (res.status !== 401 && res.status !== 403 && NO_IMAGES.test(detail) && !NO_TOOLS.test(detail)) throw new UserFacingError(NO_IMAGES_MESSAGE);
   if (res.status === 401 || res.status === 403) throw new UserFacingError(`${host(base)} did not accept the key. Check it in Settings.`);
   if (res.status === 404) throw new UserFacingError(`${host(base)} does not have that model or address (404)${detail}`);
   if (res.status === 429) throw new UserFacingError(`${host(base)} is rate limiting requests. Wait a moment and try again.`);
@@ -107,12 +126,14 @@ class CompatibleSession implements ChatSession {
       ...(opts.tools.length && !this.noTools ? { tools: opts.tools.map((t) => ({ type: 'function', function: { name: t.name, description: t.description, parameters: t.parameters } })) } : {}),
     };
     let res: Response;
+    let dropped = false;
     try {
       res = await request(this.base, this.key, '/chat/completions', { method: 'POST', body: JSON.stringify(body), signal: opts.signal });
     } catch (err) {
       // Some local models cannot call tools at all: they can still answer, so ask again without any.
-      if (!(err instanceof UserFacingError) || !opts.tools.length || !/does not support tools/i.test(err.message)) throw err;
+      if (!(err instanceof UserFacingError) || !opts.tools.length || !NO_TOOLS.test(err.message)) throw err;
       this.noTools = true;
+      dropped = true;
       const { tools: _tools, ...plain } = body;
       res = await request(this.base, this.key, '/chat/completions', { method: 'POST', body: JSON.stringify(plain), signal: opts.signal });
     }
@@ -189,23 +210,56 @@ class CompatibleSession implements ChatSession {
     if (toolCalls.length) return { stop: 'tools', toolCalls };
     if (finish === 'length') return { stop: 'stopped', toolCalls: [], note: 'The model stopped because its reply reached the length limit.' };
     if (finish === 'content_filter') return { stop: 'stopped', toolCalls: [], note: 'The reply was blocked by the server’s content filter.' };
-    return { stop: 'end', toolCalls: [] };
+    // Said once, when the model first turns tools down, so a reply that did nothing is not a mystery.
+    return dropped ? { stop: 'end', toolCalls: [], note: NO_TOOLS_NOTE } : { stop: 'end', toolCalls: [] };
   }
 }
 
 export class CompatibleProvider implements Provider {
   readonly id = 'custom' as const;
 
-  constructor(private base: string, private key?: string) {}
+  /** needsKey: the server needs a key and checks it at GET /key, as OpenRouter does. */
+  constructor(private base: string, private key?: string, private needsKey = isOpenRouter(base)) {}
 
   async listModels(): Promise<ModelInfo[]> {
     const res = await request(this.base, this.key, '/models', { method: 'GET' });
-    const body = (await res.json().catch(() => ({}))) as { data?: { id?: unknown }[] };
-    const ids = (Array.isArray(body.data) ? body.data : []).map((m) => m.id).filter((id): id is string => typeof id === 'string' && id.length > 0 && id.length < 200);
-    return ids.sort().map((id) => ({ provider: 'custom', id, label: id }));
+    const body = (await res.json().catch(() => ({}))) as { data?: unknown[] };
+    return pickModels(Array.isArray(body.data) ? body.data : []);
+  }
+
+  /**
+   * Proves the address and key work before they are saved. Most servers list models for anyone,
+   * so for OpenRouter, where a key is needed, the key itself is checked (a free call).
+   */
+  async check(): Promise<void> {
+    if (this.needsKey) {
+      if (!this.key) throw new UserFacingError('OpenRouter needs a key. Make one on OpenRouter’s Keys page and paste it here.');
+      await request(this.base, this.key, '/key', { method: 'GET' });
+    }
+    const models = await this.listModels();
+    if (this.needsKey && !models.length) throw new UserFacingError('OpenRouter lists no models that can both see pictures and call tools right now.');
   }
 
   createSession(model: string, seed: SeedMessage[]): ChatSession {
     return new CompatibleSession(this.base, this.key, model, seed);
   }
+}
+
+type Listed = { id?: unknown; name?: unknown; architecture?: { input_modalities?: unknown; output_modalities?: unknown }; supported_parameters?: unknown };
+
+/**
+ * The model list to offer. Plain servers (Ollama, LM Studio) give only names, and all are offered.
+ * Where the server says what each model can do (OpenRouter), only models that take pictures and call
+ * tools are kept, since Hover needs both to see and act; if that would leave none, all are offered.
+ */
+export function pickModels(data: unknown[]): ModelInfo[] {
+  const listed = data.filter((m): m is Listed => typeof m === 'object' && m !== null && typeof (m as Listed).id === 'string' && ((m as Listed).id as string).length > 0 && ((m as Listed).id as string).length < 200);
+  const strings = (v: unknown): string[] | null => (Array.isArray(v) ? v.filter((x): x is string => typeof x === 'string') : null);
+  const described = listed.filter((m) => strings(m.architecture?.input_modalities) && strings(m.supported_parameters));
+  const able = described.filter((m) => strings(m.architecture!.input_modalities)!.includes('image') && strings(m.supported_parameters)!.includes('tools') && (strings(m.architecture!.output_modalities) ?? ['text']).includes('text'));
+  const chosen = described.length && able.length ? able : listed;
+  const label = (m: Listed): string => (typeof m.name === 'string' && m.name.trim() && m.name.length < 200 ? m.name.trim() : (m.id as string));
+  return chosen
+    .map((m): ModelInfo => ({ provider: 'custom', id: m.id as string, label: label(m) }))
+    .sort((a, b) => a.label.localeCompare(b.label) || a.id.localeCompare(b.id));
 }

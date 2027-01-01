@@ -4,7 +4,7 @@ import { LiveAudio } from './live-audio';
 import { ScreenRecorder } from './recorder';
 import { stripWakeWord } from './speech-segmenter';
 import { Voice, type VoiceState } from './voice';
-import { MAX_INSTRUCTIONS, PROVIDERS, type HoverApi, type LocalModels, type AppState, type LiveEvent, type ChatEvent, type ConnectionStatus, type ModelInfo, type PermissionStatus, type ProviderId, type TranscriptItem } from '../shared/types';
+import { MAX_INSTRUCTIONS, PROVIDERS, SERVER_PRESETS, type HoverApi, type LocalModels, type AppState, type LiveEvent, type ChatEvent, type ConnectionStatus, type ModelInfo, type PermissionStatus, type ProviderId, type TranscriptItem } from '../shared/types';
 
 declare global {
   interface Window {
@@ -952,9 +952,41 @@ function providerCard(provider: ProviderId): HTMLElement {
       keyRow(provider, 'sk-…'),
     );
   } else if (provider === 'custom') {
+    const preset = SERVER_PRESETS.find((p) => p.id === customPreset);
     const url = h('input', { type: 'text', id: 'custom-url', placeholder: 'http://localhost:11434/v1', autocomplete: 'off', spellcheck: 'false' }) as HTMLInputElement;
-    const key = h('input', { type: 'password', id: 'custom-key', placeholder: 'Key (leave empty for a local server)', autocomplete: 'off', spellcheck: 'false' }) as HTMLInputElement;
+    const key = h('input', { type: 'password', id: 'custom-key', placeholder: preset?.keyHint ?? 'Key (leave empty for a local server)', autocomplete: 'off', spellcheck: 'false' }) as HTMLInputElement;
     const save = h('button', { class: 'btn', id: 'custom-save' }, 'Connect') as HTMLButtonElement;
+    url.value = customUrlDraft;
+    url.addEventListener('input', () => {
+      customUrlDraft = url.value;
+      // Typing another address means the choice above no longer describes it.
+      if (preset && url.value.trim().replace(/\/+$/, '') !== preset.url) {
+        customPreset = null;
+        render();
+        (document.getElementById('custom-url') as HTMLInputElement | null)?.focus();
+      }
+    });
+    const presets = h(
+      'div',
+      { class: 'row presets', id: 'custom-presets' },
+      ...SERVER_PRESETS.map((p) =>
+        h(
+          'button',
+          {
+            class: `btn${p.id === customPreset ? ' primary' : ''}`,
+            'data-preset': p.id,
+            onClick: () => {
+              customPreset = p.id;
+              customUrlDraft = p.url;
+              cardMessages.delete('custom');
+              render();
+              (document.getElementById(p.id === 'lmstudio' || p.id === 'ollama' ? 'custom-save' : 'custom-key') as HTMLElement | null)?.focus();
+            },
+          },
+          p.name,
+        ),
+      ),
+    );
     const go = async () => {
       if (!url.value.trim()) return;
       save.disabled = true;
@@ -962,6 +994,8 @@ function providerCard(provider: ProviderId): HTMLElement {
       const res = await api.setCustomServer(url.value, key.value);
       cardMessages.set(provider, res.ok ? { text: 'Connected.', ok: true } : { text: res.error ?? 'Could not reach that server.', ok: false });
       if (res.ok) {
+        customPreset = null;
+        customUrlDraft = '';
         state.settings = (await api.getState()).settings;
         await afterConnect(provider, res.connections);
       } else render();
@@ -970,7 +1004,9 @@ function providerCard(provider: ProviderId): HTMLElement {
     for (const el of [url, key]) el.addEventListener('keydown', (e) => e.key === 'Enter' && go());
     card.append(localSetup());
     card.append(
-      h('p', {}, 'Any server that speaks the OpenAI chat format: Ollama or LM Studio on this computer (nothing leaves it), OpenRouter, or your own. Give its address ending in /v1. Seeing the screen needs a model that takes pictures, and acting needs one that can call tools; small local models are much less accurate at clicking than Claude, GPT or Gemini.'),
+      h('p', {}, 'Any server that speaks the OpenAI chat format: OpenRouter, LM Studio or Ollama on this computer (nothing leaves it), or your own. Pick one, or give an address ending in /v1. Seeing the screen needs a model that takes pictures, and acting needs one that can call tools; small local models are much less accurate at clicking than Claude, GPT or Gemini.'),
+      presets,
+      preset ? h('p', { class: 'hint', id: 'custom-about' }, preset.about, ' ', preset.keyUrl ? h('button', { class: 'link', id: 'custom-key-link', onClick: () => api.openExternal(preset.keyUrl!) }, 'Get a key') : null) : null,
       h('div', { class: 'row' }, url),
       h('div', { class: 'row' }, key, save),
     );
@@ -984,6 +1020,10 @@ function providerCard(provider: ProviderId): HTMLElement {
   if (message) card.append(h('div', { class: `msg-line ${message.ok ? 'ok' : 'err'}` }, message.text));
   return card;
 }
+
+/** The server chosen under Other models before connecting, and the address typed so far, kept across redraws. */
+let customPreset: (typeof SERVER_PRESETS)[number]['id'] | null = null;
+let customUrlDraft = '';
 
 let localInfo: LocalModels | null = null;
 let localAsked = false;

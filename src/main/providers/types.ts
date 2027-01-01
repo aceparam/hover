@@ -40,7 +40,7 @@ export interface StepResult {
   toolCalls: ToolCall[];
   /** 'end' = final answer; 'tools' = run toolCalls then step again; 'stopped' = ended early, see note. */
   stop: 'end' | 'tools' | 'stopped';
-  /** Shown to the user when the turn ended early (refusal, length limit, safety block). */
+  /** Shown to the user: why the turn ended early (refusal, length limit, safety block), or a limit of the model it met. */
   note?: string;
 }
 
