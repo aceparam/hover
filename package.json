@@ -20,23 +20,23 @@
     "pack": "npm run build && electron-builder --dir"
   },
   "devDependencies": {
-    "@anthropic-ai/sdk": "^1.21.0",
-    "@google/genai": "^3.9.0",
-    "@huggingface/transformers": "^4.3.2",
+    "@anthropic-ai/sdk": "^1.25.0",
+    "@google/genai": "^3.12.0",
+    "@huggingface/transformers": "^4.4.0",
     "@types/dompurify": "^3.2.0",
     "@types/node": "^26.6.12",
     "@types/ws": "^8.18.2",
-    "dompurify": "^3.5.1",
-    "electron": "^45.7.0",
+    "dompurify": "^3.5.2",
+    "electron": "^45.8.2",
     "electron-builder": "^26.18.0",
     "esbuild": "^0.28.2",
     "jose": "^6.3.1",
-    "marked": "^18.4.2",
+    "marked": "^18.4.5",
     "onnxruntime-web": "1.31.1",
-    "openai": "^7.74.1",
-    "typescript": "^7.0.2",
+    "openai": "^7.82.1",
+    "typescript": "^7.1.2",
     "vitest": "^5.1.2",
-    "ws": "^8.23.2"
+    "ws": "^8.23.4"
   },
   "build": {
     "artifactName": "Hover-${version}-${os}-${arch}.${ext}",
