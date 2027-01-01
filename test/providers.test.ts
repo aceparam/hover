@@ -6,7 +6,7 @@ import { availableTools } from '../src/main/actions/tools';
 import { AnthropicProvider } from '../src/main/providers/anthropic';
 import { GoogleProvider, rankGeminiModels } from '../src/main/providers/google';
 import { OpenAIProvider } from '../src/main/providers/openai';
-import { CompatibleProvider, cleanServerUrl } from '../src/main/providers/compatible';
+import { CompatibleProvider, NO_IMAGES_MESSAGE, NO_TOOLS_NOTE, cleanServerUrl, isOpenRouter, pickModels } from '../src/main/providers/compatible';
 import type { ChatSession, ImageData, StepResult, ToolCall } from '../src/main/providers/types';
 import { mockServer, sse, type MockServer } from './helpers';
 
@@ -433,6 +433,63 @@ describe('OpenAI-compatible servers (Ollama, LM Studio, OpenRouter)', () => {
     expect((await run(session)).result.toolCalls).toEqual([{ id: 'x', name: 'click', input: undefined }]);
     await expect(run(session)).rejects.toThrow(/did not accept the key/);
     await expect(new CompatibleProvider('http://127.0.0.1:9').listModels()).rejects.toThrow(/Could not reach 127\.0\.0\.1:9/);
+  });
+
+  it('offers only OpenRouter models that take pictures and call tools, by their names', () => {
+    const or = (id: string, input: string[], params: string[], name?: string, output = ['text']) => ({ id, name, architecture: { input_modalities: input, output_modalities: output }, supported_parameters: params });
+    expect(
+      pickModels([
+        or('qwen/qwen2.5-vl-72b-instruct', ['text', 'image'], ['tools', 'temperature'], 'Qwen: Qwen2.5 VL 72B'),
+        or('meta-llama/llama-3-8b', ['text'], ['tools'], 'Meta: Llama 3 8B'),
+        or('some/vision-no-tools', ['image', 'text'], ['temperature'], 'Vision without tools'),
+        or('some/image-maker', ['text', 'image'], ['tools'], 'Makes images', ['image']),
+        or('anthropic/claude-x', ['image', 'text', 'file'], ['tools', 'tool_choice'], 'Anthropic: Claude X'),
+        { id: 5 },
+      ]),
+    ).toEqual([
+      { provider: 'custom', id: 'anthropic/claude-x', label: 'Anthropic: Claude X' },
+      { provider: 'custom', id: 'qwen/qwen2.5-vl-72b-instruct', label: 'Qwen: Qwen2.5 VL 72B' },
+    ]);
+    // A server that says nothing about abilities (Ollama, LM Studio) keeps its whole list, and so does one where nothing qualifies.
+    expect(pickModels([{ id: 'b' }, { id: 'a', object: 'model' }]).map((m) => m.id)).toEqual(['a', 'b']);
+    expect(pickModels([or('x/text-only', ['text'], ['tools'])]).map((m) => m.id)).toEqual(['x/text-only']);
+    expect(isOpenRouter('https://openrouter.ai/api/v1')).toBe(true);
+    for (const other of ['http://localhost:1234/v1', 'https://openrouter.ai.example.com/v1', 'not a url']) expect(isOpenRouter(other)).toBe(false);
+  });
+
+  it('checks an OpenRouter key before connecting, and refuses to connect without one', async () => {
+    server = await mockServer((req) => {
+      if (req.url === '/api/v1/key') return req.headers.authorization === 'Bearer sk-or-good' ? { json: { data: { label: 'x' } } } : { status: 401, json: { error: { message: 'No auth credentials found' } } };
+      return { json: { data: [{ id: 'a/vl', name: 'A VL', architecture: { input_modalities: ['image', 'text'] }, supported_parameters: ['tools'] }] } };
+    });
+    await new CompatibleProvider(`${server.url}/api/v1`, 'sk-or-good', true).check();
+    await expect(new CompatibleProvider(`${server.url}/api/v1`, 'sk-or-bad', true).check()).rejects.toThrow(/did not accept the key/);
+    await expect(new CompatibleProvider(`${server.url}/api/v1`, undefined, true).check()).rejects.toThrow(/OpenRouter needs a key/);
+    // A local server needs no key and is never asked about one.
+    await new CompatibleProvider(`${server.url}/v1`).check();
+    expect(server.requests.map((r) => r.url)).toEqual(['/api/v1/key', '/api/v1/models', '/api/v1/key', '/v1/models']);
+  });
+
+  it('says plainly when a model cannot take pictures, and once when it cannot use tools', async () => {
+    server = await mockServer((req) =>
+      req.body && (req.body as any).model === 'text-only'
+        ? { status: 404, json: { error: { message: 'No endpoints found that support image input', code: 404 } } }
+        : (req.body as any).tools
+          ? { status: 404, json: { error: { message: 'No endpoints found that support tool use. Try disabling "click".' } } }
+          : { sse: [chunk({ content: 'Hi' }), chunk({}, 'stop'), done] },
+    );
+    const blind = new CompatibleProvider(server.url).createSession('text-only', []);
+    blind.addUser('what is on screen', image);
+    await expect(run(blind)).rejects.toThrow(NO_IMAGES_MESSAGE);
+
+    const session = new CompatibleProvider(server.url).createSession('no-tools', []);
+    session.addUser('click OK');
+    const first = await run(session);
+    expect(first.text).toBe('Hi');
+    expect(first.result).toEqual({ stop: 'end', toolCalls: [], note: NO_TOOLS_NOTE });
+    session.addUser('again');
+    expect((await run(session)).result).toEqual({ stop: 'end', toolCalls: [] });
+    expect(server.requests.slice(1).map((r) => Boolean((r.body as any).tools))).toEqual([true, false, false]);
   });
 
   it('accepts only plain http(s) addresses', () => {

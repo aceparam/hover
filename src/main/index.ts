@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { MarkOverlay } from './marks';
-import { cleanServerUrl } from './providers/compatible';
+import { CompatibleProvider, cleanServerUrl } from './providers/compatible';
 import { downloadFile, installerFor, ollamaApp, runInstaller, signedBy, SIGNER } from './ollamaInstall';
 import { spawn } from 'node:child_process';
 import { cleanModelName, LOCAL_SUGGESTIONS, localStatus, modelAbilities, OLLAMA_DOWNLOAD, OLLAMA_URL, pullModel, suggestFor } from './localModels';
@@ -718,8 +718,9 @@ function registerIpc(): void {
     await store.setApiKey('custom', typeof key === 'string' && key.trim() ? key.trim() : undefined);
     registry.invalidate('custom');
     try {
-      // Listing models proves the address (and key, if any) work.
-      await registry.get('custom').listModels();
+      // Listing models proves the address works; for OpenRouter the key is checked too.
+      const provider = registry.get('custom');
+      await (provider instanceof CompatibleProvider ? provider.check() : provider.listModels());
       return { ok: true, connections: registry.status() };
     } catch (err) {
       store.updateSettings({ customUrl: before.url });

@@ -693,9 +693,20 @@ $p = 0; [void][W.F]::GetWindowThreadProcessId([W.F]::GetForegroundWindow(), [ref
     await new Promise((r) => local.listen(0, '127.0.0.1', r));
     try {
       const before = (await page.evaluate(() => window.hover.getState())).settings;
+      // One-tap choices fill in the address; OpenRouter is refused without a key before anything is sent.
+      await page.click('[data-preset="lmstudio"]');
+      assert.equal(await page.inputValue('#custom-url'), 'http://localhost:1234/v1');
+      await page.click('[data-preset="openrouter"]');
+      assert.equal(await page.inputValue('#custom-url'), 'https://openrouter.ai/api/v1');
+      await page.locator('#custom-about', { hasText: 'OpenRouter' }).waitFor();
+      await page.locator('#custom-key-link').waitFor();
+      await page.click('#custom-save');
+      await page.locator('[data-provider="custom"] .msg-line.err', { hasText: 'OpenRouter needs a key' }).waitFor();
+      assert.equal((await page.evaluate(() => window.hover.getState())).settings.customUrl, '', 'nothing is saved when the key is missing');
+      step('OpenRouter and LM Studio can be picked with one tap, and OpenRouter asks for a key');
       await page.fill('#custom-url', 'ftp://nowhere');
       await page.click('#custom-save');
-      await page.locator('[data-provider="custom"] .msg-line.err').waitFor();
+      await page.locator('[data-provider="custom"] .msg-line.err', { hasText: 'starting with http' }).waitFor();
       await page.fill('#custom-url', `http://127.0.0.1:${local.address().port}/v1/`);
       await page.click('#custom-save');
       await page.locator('[data-provider="custom"] .badge', { hasText: 'Connected' }).waitFor();

@@ -9,6 +9,35 @@ export const PROVIDERS: Record<ProviderId, { name: string; modelsName: string; k
   custom: { name: 'your own server', modelsName: 'Other models', keyUrl: 'https://ollama.com/download' },
 };
 
+/**
+ * Known OpenAI-compatible servers, offered as one-tap choices under Other models. Any other
+ * address can still be typed. Ollama's own setup (downloading a model) is separate.
+ */
+export const SERVER_PRESETS: { id: 'openrouter' | 'lmstudio' | 'ollama'; name: string; url: string; keyUrl?: string; keyHint: string; about: string }[] = [
+  {
+    id: 'openrouter',
+    name: 'OpenRouter',
+    url: 'https://openrouter.ai/api/v1',
+    keyUrl: 'https://openrouter.ai/keys',
+    keyHint: 'OpenRouter key, sk-or-…',
+    about: 'One key for hundreds of models from many companies, billed by OpenRouter. Hover lists only the ones that can see the screen and act. What you send goes to OpenRouter and the company behind the model you pick.',
+  },
+  {
+    id: 'lmstudio',
+    name: 'LM Studio',
+    url: 'http://localhost:1234/v1',
+    keyHint: 'Key (leave empty unless you set one in LM Studio)',
+    about: 'Start the server in LM Studio (Developer tab) with a model loaded, then connect. Nothing leaves this computer. Pick a model that takes pictures (marked as vision) to let Hover see the screen.',
+  },
+  {
+    id: 'ollama',
+    name: 'Ollama',
+    url: 'http://localhost:11434/v1',
+    keyHint: 'Key (leave empty for a local server)',
+    about: 'Ollama running on this computer. Nothing leaves it.',
+  },
+];
+
 export interface ModelInfo {
   provider: ProviderId;
   id: string;
